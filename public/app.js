@@ -89,6 +89,7 @@ function cleanSong(song) {
 async function boot() {
   loadSettings();
   loadData();
+  loadNet();
   loadSync();
 
   $('#sidebar-status').textContent = '加载音源中…';
@@ -413,6 +414,7 @@ async function doSearch() {
     return;
   }
 
+  const errors = [];
   const tasks = srcs.map((s) =>
     LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
       keyword: kw, text: kw, key: kw, search: kw, page: 1, limit: 25, type: 'music',
@@ -424,7 +426,13 @@ async function doSearch() {
         __scriptId: s.scriptId,
         __sourceName: s.name,
       })))
-      .catch(() => [])
+      .catch((e) => {
+        if (errors.length < 3) {
+          const m = e && e.message ? e.message : (typeof e === 'string' ? e : '');
+          if (m) errors.push(m);
+        }
+        return [];
+      })
   );
 
   const settled = await Promise.all(tasks);
@@ -441,7 +449,10 @@ async function doSearch() {
   });
 
   if (results.length === 0) {
-    container.innerHTML = '<div class="loading">未找到相关歌曲，换个关键词试试</div>';
+    const hint = errors.slice(0, 2).join('；');
+    container.innerHTML = '<div class="loading">未找到相关歌曲'
+      + (hint ? '（' + escapeHtml(hint) + '）' : '')
+      + '。若一直失败，请到「设置 → 网络自检」检查联网或代理</div>';
     return;
   }
   renderRows(container, results);
@@ -742,18 +753,101 @@ function exportPlaylist(id) {
   }
 }
 
-// ---------- 多端同步（坚果云 WebDAV 国内直连 / GitHub Gist） ----------
+// ---------- 统一 HTTP 通道：APK 走原生桥（可走 Clash 代理），Web 走 server.js 代理 ----------
+let httpSeq = 0;
+function bridgeHttp(method, url, headers, body, timeout) {
+  return new Promise((resolve, reject) => {
+    const cbId = 'http' + (++httpSeq) + '_' + Math.random().toString(36).slice(2, 6);
+    const cbs = (window.__lxHttpCallbacks = window.__lxHttpCallbacks || {});
+    cbs[cbId] = (d) => { delete cbs[cbId]; d ? resolve(d) : reject(new Error('空响应')); };
+    try {
+      window.NativeBridge.httpRequest(method, url, JSON.stringify(headers || {}),
+        body || '', String(timeout || 15000), cbId);
+    } catch (e) { delete cbs[cbId]; reject(e); }
+  });
+}
+async function httpJson(method, url, headers, body, timeout) {
+  if (window.NativeBridge && window.NativeBridge.httpRequest) {
+    return bridgeHttp(method, url, headers || {}, body || '', timeout);
+  }
+  const r = await fetch('/api/proxy', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, method, headers: headers || {}, body: body || '', timeout: timeout || 15000 }),
+  });
+  return r.json();
+}
+function parseJsonBody(d) {
+  if (d == null) return null;
+  if (d.body && typeof d.body === 'object') return d.body;
+  try { return JSON.parse(d.body || 'null'); } catch (e) { return null; }
+}
+
+// ---------- 网络代理（复用手机 / 服务器上的 Clash）+ 一键自检 ----------
+const LS_NET = 'car_lx_net';
+const netState = { on: false, host: '', port: '7890' };
+function loadNet() {
+  const s = loadJSON(LS_NET, {});
+  netState.on = !!s.on;
+  netState.host = s.host || '';
+  netState.port = s.port || '7890';
+  if ($('#proxy-on')) $('#proxy-on').checked = netState.on;
+  if ($('#proxy-host')) $('#proxy-host').value = netState.host;
+  if ($('#proxy-port')) $('#proxy-port').value = netState.port;
+  applyProxy();
+}
+function saveNet() { saveJSON(LS_NET, netState); }
+function applyProxy() {
+  if (window.NativeBridge && window.NativeBridge.setProxy) {
+    try { window.NativeBridge.setProxy(netState.on ? '1' : '0', netState.host, netState.port); } catch (e) {}
+  }
+}
+async function netDiag() {
+  const el = $('#net-diag-result');
+  if (!el) return;
+  const targets = [
+    ['国内网络', 'https://www.baidu.com'],
+    ['Gitee 同步', 'https://gitee.com/api/v5/gists'],
+    ['GitHub（需代理）', 'https://api.github.com'],
+  ];
+  const lines = ['检测中…'];
+  el.textContent = lines.join('\n');
+  for (const it of targets) {
+    const t0 = Date.now();
+    try {
+      const d = await httpJson('GET', it[1], {}, '', 8000);
+      // 401/403 说明服务器已连通，只是未认证，网络本身没问题
+      const reachable = d.statusCode > 0;
+      lines.push(it[0] + ': ' + (reachable ? '连通' : '不通') + ' HTTP ' + d.statusCode
+        + ' (' + (Date.now() - t0) + 'ms)' + (reachable ? '' : ' ' + (d.error || '')));
+    } catch (e) { lines.push(it[0] + ': 不通 ' + (e.message || e)); }
+    el.textContent = lines.join('\n');
+  }
+  let proxy = 'Web 模式（服务器代理）';
+  if (window.NativeBridge && window.NativeBridge.getProxy) {
+    try {
+      const p = JSON.parse(window.NativeBridge.getProxy());
+      proxy = p.on ? (p.host + ':' + p.port) : '未启用';
+    } catch (e) {}
+  }
+  lines.push('当前代理: ' + proxy);
+  el.textContent = lines.join('\n');
+}
+
+// ---------- 多端同步（Gitee 免费国内直连 / WebDAV / GitHub Gist） ----------
 const LS_SYNC = 'car_lx_sync';
 const SYNC_FILENAME = 'car-lx-music-sync.json';
+const GITEE_API = 'https://gitee.com/api/v5/gists';
 const GIST_API = 'https://api.github.com/gists';
 
 const syncState = {
-  backend: 'webdav', // webdav | gist
+  backend: 'gitee', // gitee | webdav | gist
+  giteeToken: '',
+  giteeId: '',
   wdBase: 'https://dav.jianguoyun.com/dav/',  // 坚果云 WebDAV 根地址
   wdPath: '/' + SYNC_FILENAME,
   wdUser: '',
   wdPass: '',
-  token: '',
+  token: '',        // GitHub Token
   gistId: '',
   lastSync: 0,
   auto: false,
@@ -765,7 +859,9 @@ function b64(s) {
 
 function loadSync() {
   const s = loadJSON(LS_SYNC, {});
-  syncState.backend = s.backend === 'gist' ? 'gist' : 'webdav';
+  syncState.backend = ['gitee', 'webdav', 'gist'].indexOf(s.backend) >= 0 ? s.backend : 'gitee';
+  syncState.giteeToken = s.giteeToken || '';
+  syncState.giteeId = s.giteeId || '';
   syncState.wdBase = s.wdBase || 'https://dav.jianguoyun.com/dav/';
   syncState.wdPath = s.wdPath || ('/' + SYNC_FILENAME);
   syncState.wdUser = s.wdUser || '';
@@ -774,19 +870,20 @@ function loadSync() {
   syncState.gistId = s.gistId || '';
   syncState.lastSync = s.lastSync || 0;
   syncState.auto = !!s.auto;
-  $('#sync-wd-base').value = syncState.wdBase;
-  $('#sync-wd-path').value = syncState.wdPath;
-  $('#sync-wd-user').value = syncState.wdUser;
-  $('#sync-wd-pass').value = syncState.wdPass;
-  $('#sync-token').value = syncState.token;
-  $('#sync-auto').checked = syncState.auto;
+  if ($('#sync-gitee-token')) $('#sync-gitee-token').value = syncState.giteeToken;
+  if ($('#sync-wd-base')) $('#sync-wd-base').value = syncState.wdBase;
+  if ($('#sync-wd-path')) $('#sync-wd-path').value = syncState.wdPath;
+  if ($('#sync-wd-user')) $('#sync-wd-user').value = syncState.wdUser;
+  if ($('#sync-wd-pass')) $('#sync-wd-pass').value = syncState.wdPass;
+  if ($('#sync-token')) $('#sync-token').value = syncState.token;
+  if ($('#sync-auto')) $('#sync-auto').checked = syncState.auto;
   renderSyncUI();
 }
 function saveSync() {
   saveJSON(LS_SYNC, {
-    backend: syncState.backend, wdBase: syncState.wdBase, wdPath: syncState.wdPath,
-    wdUser: syncState.wdUser, wdPass: syncState.wdPass, token: syncState.token,
-    gistId: syncState.gistId, lastSync: syncState.lastSync, auto: syncState.auto,
+    backend: syncState.backend, giteeToken: syncState.giteeToken, giteeId: syncState.giteeId,
+    wdBase: syncState.wdBase, wdPath: syncState.wdPath, wdUser: syncState.wdUser, wdPass: syncState.wdPass,
+    token: syncState.token, gistId: syncState.gistId, lastSync: syncState.lastSync, auto: syncState.auto,
   });
 }
 
@@ -858,6 +955,10 @@ async function webdavRequest(method, body) {
 
 // ---------- 统一读写远端 ----------
 async function readRemote() {
+  if (syncState.backend === 'gitee') {
+    if (!syncState.giteeId) return null;
+    try { const raw = await giteeRead(); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+  }
   if (syncState.backend === 'gist') {
     if (!syncState.gistId) return null;
     try { const raw = await gistRead(); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
@@ -871,6 +972,11 @@ async function readRemote() {
 }
 
 async function writeRemote(content) {
+  if (syncState.backend === 'gitee') {
+    if (!syncState.giteeId) syncState.giteeId = await giteeCreate(content);
+    else await giteeUpdate(content);
+    return;
+  }
   if (syncState.backend === 'gist') {
     if (!syncState.gistId) syncState.gistId = await gistCreate(content);
     else await gistUpdate(content);
@@ -881,9 +987,9 @@ async function writeRemote(content) {
 }
 
 function syncConfigured() {
-  return syncState.backend === 'gist'
-    ? !!syncState.token
-    : !!(syncState.wdBase && syncState.wdUser && syncState.wdPass);
+  if (syncState.backend === 'gitee') return !!syncState.giteeToken;
+  if (syncState.backend === 'gist') return !!syncState.token;
+  return !!(syncState.wdBase && syncState.wdUser && syncState.wdPass);
 }
 
 function ghHeaders() {
@@ -895,21 +1001,56 @@ function ghHeaders() {
   };
 }
 async function gistCreate(content) {
-  const r = await fetch(GIST_API, { method: 'POST', headers: ghHeaders(), body: JSON.stringify({ description: '车载音乐多端同步', public: false, files: { [SYNC_FILENAME]: { content: content } } }) });
-  if (!r.ok) throw new Error('创建失败 HTTP ' + r.status);
-  const d = await r.json();
-  return d.id;
+  const d = await httpJson('POST', GIST_API, ghHeaders(), JSON.stringify({
+    description: '车载音乐多端同步', public: false, files: { [SYNC_FILENAME]: { content: content } },
+  }), 20000);
+  if (!d.ok) throw new Error('创建失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
+  const j = parseJsonBody(d);
+  if (!j || !j.id) throw new Error('创建失败：未返回 ID');
+  return j.id;
 }
 async function gistRead() {
-  const r = await fetch(GIST_API + '/' + syncState.gistId, { headers: ghHeaders() });
-  if (!r.ok) throw new Error('读取失败 HTTP ' + r.status);
-  const d = await r.json();
-  const f = d.files && d.files[SYNC_FILENAME];
+  const d = await httpJson('GET', GIST_API + '/' + syncState.gistId, ghHeaders(), '', 20000);
+  if (!d.ok) throw new Error('读取失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
+  const j = parseJsonBody(d);
+  const f = j && j.files && j.files[SYNC_FILENAME];
   return f ? f.content : '';
 }
 async function gistUpdate(content) {
-  const r = await fetch(GIST_API + '/' + syncState.gistId, { method: 'PATCH', headers: ghHeaders(), body: JSON.stringify({ files: { [SYNC_FILENAME]: { content: content } } }) });
-  if (!r.ok) throw new Error('上传失败 HTTP ' + r.status);
+  const d = await httpJson('PATCH', GIST_API + '/' + syncState.gistId, ghHeaders(),
+    JSON.stringify({ files: { [SYNC_FILENAME]: { content: content } } }), 20000);
+  if (!d.ok) throw new Error('上传失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
+}
+
+// ---------- Gitee Gist 后端（免费、国内直连；token 放 body/query，官方用法） ----------
+async function giteeCreate(content) {
+  const d = await httpJson('POST', GITEE_API, { 'Content-Type': 'application/json' }, JSON.stringify({
+    access_token: syncState.giteeToken,
+    files: { [SYNC_FILENAME]: { content: content } },
+    description: '车载音乐多端同步',
+    public: false, // Gitee Gist 默认私有
+  }), 20000);
+  if (!d.ok) throw new Error('创建失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
+  const j = parseJsonBody(d);
+  if (!j || !j.id) throw new Error('创建失败：' + (j && j.message ? j.message : '未返回 ID'));
+  return j.id;
+}
+async function giteeRead() {
+  const url = GITEE_API + '/' + encodeURIComponent(syncState.giteeId)
+    + '?access_token=' + encodeURIComponent(syncState.giteeToken);
+  const d = await httpJson('GET', url, {}, '', 20000);
+  if (!d.ok) throw new Error('读取失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
+  const j = parseJsonBody(d);
+  const f = j && j.files && j.files[SYNC_FILENAME];
+  return f ? f.content : '';
+}
+async function giteeUpdate(content) {
+  const d = await httpJson('PATCH', GITEE_API + '/' + encodeURIComponent(syncState.giteeId),
+    { 'Content-Type': 'application/json' }, JSON.stringify({
+      access_token: syncState.giteeToken,
+      files: { [SYNC_FILENAME]: { content: content } },
+    }), 20000);
+  if (!d.ok) throw new Error('上传失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
 }
 
 // 合并远端数据（增量 union，按稳定 id 去重；不传播删除，避免误删）
@@ -941,12 +1082,16 @@ async function syncNow(manual) {
   syncState.wdPath = $('#sync-wd-path').value.trim();
   syncState.wdUser = $('#sync-wd-user').value.trim();
   syncState.wdPass = $('#sync-wd-pass').value.trim();
-  syncState.token = $('#sync-token').value.trim();
+  if ($('#sync-gitee-token')) syncState.giteeToken = $('#sync-gitee-token').value.trim();
+  if ($('#sync-token')) syncState.token = $('#sync-token').value.trim();
   syncState.auto = $('#sync-auto').checked;
   saveSync();
 
   if (!syncConfigured()) {
-    if (manual) toast(syncState.backend === 'gist' ? '请填写 GitHub Token' : '请填写坚果云账号/应用密码');
+    if (manual) {
+      toast(syncState.backend === 'gitee' ? '请填写 Gitee 私人令牌'
+        : syncState.backend === 'gist' ? '请填写 GitHub Token' : '请填写坚果云账号/应用密码');
+    }
     return;
   }
   const statusEl = $('#sync-status');
@@ -971,8 +1116,10 @@ function renderSyncUI() {
   $$('#sync-backend-seg button').forEach((b) => b.classList.toggle('active', b.dataset.b === syncState.backend));
   const wd = $('#sync-wd-fields');
   const gist = $('#sync-gist-fields');
+  const gitee = $('#sync-gitee-fields');
   if (wd) wd.classList.toggle('hidden', syncState.backend !== 'webdav');
   if (gist) gist.classList.toggle('hidden', syncState.backend !== 'gist');
+  if (gitee) gitee.classList.toggle('hidden', syncState.backend !== 'gitee');
   const el = $('#sync-status');
   if (!el) return;
   if (!syncConfigured()) { el.textContent = '未配置：填入账号后点「立即同步」'; return; }
@@ -1460,6 +1607,18 @@ function bindEvents() {
   // 新建列表
   $('#btn-new-list').addEventListener('click', newPlaylist);
 
+  // 网络代理 / 自检
+  $('#proxy-on').addEventListener('change', (e) => {
+    netState.on = e.target.checked; saveNet(); applyProxy();
+  });
+  $('#proxy-host').addEventListener('change', (e) => {
+    netState.host = e.target.value.trim(); saveNet(); applyProxy();
+  });
+  $('#proxy-port').addEventListener('change', (e) => {
+    netState.port = e.target.value.trim() || '7890'; saveNet(); applyProxy();
+  });
+  $('#btn-net-diag').addEventListener('click', () => { netDiag(); });
+
   // 多端同步
   $$('#sync-backend-seg button').forEach((b) => {
     b.addEventListener('click', () => { syncState.backend = b.dataset.b; saveSync(); renderSyncUI(); });
@@ -1469,12 +1628,18 @@ function bindEvents() {
   });
   $('#btn-sync-now').addEventListener('click', () => syncNow(true));
   $('#btn-sync-unbind').addEventListener('click', () => {
-    if (!confirm('解除绑定会忘记本机凭证（不删除云端数据）。确定？')) return;
+    if (!confirm('解除绑定会忘记本机云端 ID（不删除云端数据）。确定？')) return;
     syncState.gistId = '';
+    syncState.giteeId = '';
     syncState.lastSync = 0;
     saveSync();
     renderSyncUI();
     toast('已解除绑定');
+  });
+  $('#sync-gitee-token').addEventListener('change', (e) => {
+    syncState.giteeToken = e.target.value.trim();
+    saveSync();
+    renderSyncUI();
   });
   $('#sync-token').addEventListener('change', (e) => {
     syncState.token = e.target.value.trim();

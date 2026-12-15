@@ -32,6 +32,7 @@
   };
 
   const scripts = [];           // 已加载脚本元信息
+  let cbSeq = 0;                // APK 原生桥回调编号
   const requestHandlers = [];   // { scriptId, fn }
   const configHandlers = [];    // { scriptId, fn }
   const sourceList = [];        // 扁平化音源列表
@@ -93,8 +94,25 @@
       callback(null, response, parsedBody);
     };
 
-    if (IS_APK) {
-      // APK：GET 传参走原生 WebView 拦截（lx-local-proxy），由 MainActivity 用 HttpURLConnection 转发
+    if (IS_APK && window.NativeBridge && window.NativeBridge.httpRequest) {
+      // APK：走原生 JS Bridge（无 CORS、无 URL 长度限制，支持 HTTP 代理）
+      // 原生层返回与 Node /api/proxy 相同的包装 JSON，共用 handleData
+      const cbId = 'lx' + (++cbSeq) + '_' + Math.random().toString(36).slice(2, 6);
+      const cbs = (window.__lxHttpCallbacks = window.__lxHttpCallbacks || {});
+      const finish = (data) => {
+        delete cbs[cbId];
+        handleData(data && typeof data === 'object' ? data : { ok: false, error: '空响应' });
+      };
+      cbs[cbId] = finish;
+      try {
+        window.NativeBridge.httpRequest(payload.method, payload.url,
+          JSON.stringify(payload.headers), payload.body, String(payload.timeout), cbId);
+      } catch (e) {
+        delete cbs[cbId];
+        callback(e, null);
+      }
+    } else if (IS_APK) {
+      // 旧 APK 兜底：GET 传参走原生 WebView 拦截（lx-local-proxy）
       const q = '?url=' + encodeURIComponent(payload.url)
         + '&method=' + encodeURIComponent(payload.method)
         + '&headers=' + encodeURIComponent(JSON.stringify(payload.headers))

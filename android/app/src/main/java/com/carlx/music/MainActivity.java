@@ -2,6 +2,7 @@ package com.carlx.music;
 
 import android.app.Activity;
 import android.content.ContentValues;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,34 +19,50 @@ import android.webkit.WebViewClient;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+
+import javax.net.ssl.SSLContext;
 
 /**
  * 车载音乐主界面：全屏 WebView 承载车机 UI。
  *
- * 音源脚本的跨域请求通过自定义域名 lx-local-proxy 交给原生层转发
- * （shouldInterceptRequest + HttpURLConnection），从而免去浏览器 CORS 限制，
- * APK 无需电脑/Node 服务器即可独立运行。
+ * 音源请求统一走原生 HTTP 层（JS Bridge），返回与 Node /api/proxy 一致的包装 JSON：
+ *   { ok, statusCode, statusMessage, contentType, headers, body, error }
+ * 这样 Web 版和 APK 版共用同一套前端解析逻辑。
+ *
+ * 可选 HTTP 代理（复用手机/服务器上的 Clash）：
+ *   原生层所有请求（音源、同步）经 Proxy(Type.HTTP) 转发，车机无需安装 Clash 内核。
  */
 public class MainActivity extends Activity {
 
-    private static final String PROXY_HOST = "lx-local-proxy";
     private static final String LOCAL_URL = "file:///android_asset/index.html";
+    private static final String PREFS = "carlx_prefs";
+    private static final String KEY_PROXY_ON = "proxy_on";
+    private static final String KEY_PROXY_HOST = "proxy_host";
+    private static final String KEY_PROXY_PORT = "proxy_port";
 
     private WebView webView;
+    private boolean proxyOn = false;
+    private String proxyHost = "";
+    private int proxyPort = 7890;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        loadProxy();
 
         // Android 6~9 导出到公共下载目录需存储权限（10+ 走 MediaStore 无需）
         if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT <= 28) {
@@ -57,17 +74,23 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false); // 车机允许自动播放
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW); // 允许 http 音源
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/1.1");
         s.setGeolocationEnabled(true); // 自动主题需要定位
 
+        // 兼容旧版前端：lx-local-proxy 的 GET 请求也翻译成包装 JSON
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (PROXY_HOST.equals(uri.getHost())) {
-                    return proxyRequest(uri);
+                if ("lx-local-proxy".equals(uri.getHost())) {
+                    String method = uri.getQueryParameter("method");
+                    if (method == null || method.length() == 0) method = "GET";
+                    String result = doHttpRequest(method, uri.getQueryParameter("url"),
+                            uri.getQueryParameter("headers"), uri.getQueryParameter("body"),
+                            uri.getQueryParameter("timeout"));
+                    return jsonResponse(200, result);
                 }
                 return null;
             }
@@ -81,23 +104,61 @@ public class MainActivity extends Activity {
             }
         });
 
-        // 导出歌单：前端调用 NativeBridge.saveFile(filename, content) 写文件到下载目录
+        // JS Bridge：写文件 / 通用 HTTP / 同步代理配置 / WebDAV（兼容旧前端）
         webView.addJavascriptInterface(new Object() {
             @JavascriptInterface
             public void saveFile(String filename, String content) {
                 saveExportFile(filename, content);
             }
+
+            /** 统一 HTTP 请求入口：所有第三方 API 与云同步都经此通道，可走 HTTP 代理 */
             @JavascriptInterface
-            public void webdavRequest(final String method, final String url, final String auth, final String body, final String cbId) {
+            public void httpRequest(final String method, final String url, final String headers,
+                                    final String body, final String timeout, final String cbId) {
                 new Thread(new Runnable() {
                     @Override public void run() {
-                        final String result = doWebdavRequest(method, url, auth, body);
-                        webView.post(new Runnable() {
-                            @Override public void run() {
-                                String js = "window.__wdCallbacks && window.__wdCallbacks['" + cbId + "'] && window.__wdCallbacks['" + cbId + "'](null," + result + ")";
-                                webView.evaluateJavascript(js, null);
-                            }
-                        });
+                        final String result = doHttpRequest(method, url, headers, body, timeout);
+                        callJs(cbId, result);
+                    }
+                }).start();
+            }
+
+            @JavascriptInterface
+            public void setProxy(String enabled, String host, String port) {
+                proxyOn = "1".equals(enabled) || "true".equalsIgnoreCase(enabled);
+                proxyHost = host == null ? "" : host.trim();
+                try { proxyPort = Integer.parseInt(port == null ? "" : port.trim()); }
+                catch (Exception ignore) { proxyPort = 7890; }
+                SharedPreferences.Editor ed = getSharedPreferences(PREFS, 0).edit();
+                ed.putBoolean(KEY_PROXY_ON, proxyOn);
+                ed.putString(KEY_PROXY_HOST, proxyHost);
+                ed.putInt(KEY_PROXY_PORT, proxyPort);
+                ed.apply();
+            }
+
+            @JavascriptInterface
+            public String getProxy() {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("on", proxyOn);
+                    o.put("host", proxyHost);
+                    o.put("port", proxyPort);
+                    return o.toString();
+                } catch (Exception e) { return "{\"on\":false}"; }
+            }
+
+            @JavascriptInterface
+            public void webdavRequest(final String method, final String url, final String auth,
+                                      final String body, final String cbId) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        String h = "{}";
+                        if (auth != null && auth.length() > 0) {
+                            try { h = new JSONObject().put("Authorization", auth).toString(); }
+                            catch (Exception ignore) {}
+                        }
+                        final String result = doHttpRequest(method, url, h, body, "15000");
+                        callJs(cbId, result);
                     }
                 }).start();
             }
@@ -107,30 +168,35 @@ public class MainActivity extends Activity {
         setContentView(webView);
     }
 
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+    private void loadProxy() {
+        SharedPreferences p = getSharedPreferences(PREFS, 0);
+        proxyOn = p.getBoolean(KEY_PROXY_ON, false);
+        proxyHost = p.getString(KEY_PROXY_HOST, "");
+        proxyPort = p.getInt(KEY_PROXY_PORT, 7890);
     }
 
-    /** 把 lx-local-proxy 的 GET 请求翻译成真实 HTTP 请求（跟随重定向、自动解压、加 CORS 头） */
-    private WebResourceResponse proxyRequest(Uri uri) {
-        try {
-            String target = uri.getQueryParameter("url");
-            if (target == null || target.length() == 0) {
-                return jsonResponse(400, "{\"ok\":false,\"error\":\"missing url\"}");
-            }
-            String method = uri.getQueryParameter("method");
-            if (method == null || method.length() == 0) method = "GET";
-            method = method.toUpperCase();
+    private void callJs(final String cbId, final String json) {
+        if (cbId == null || cbId.length() == 0) return;
+        final String js = "window.__lxHttpCallbacks && window.__lxHttpCallbacks['" + cbId
+                + "'] && window.__lxHttpCallbacks['" + cbId + "'](" + json + ")";
+        webView.post(new Runnable() {
+            @Override public void run() { webView.evaluateJavascript(js, null); }
+        });
+    }
 
-            String headersJson = uri.getQueryParameter("headers");
-            String bodyStr = uri.getQueryParameter("body");
+    /** 统一 HTTP 请求：跟随重定向、解压、代理、超时，返回前端一致的包装 JSON 字符串 */
+    private String doHttpRequest(String method, String url, String headersJson, String bodyStr, String timeoutStr) {
+        JSONObject out = new JSONObject();
+        try {
+            if (url == null || url.length() == 0) {
+                out.put("ok", false); out.put("statusCode", 0); out.put("error", "missing url");
+                return out.toString();
+            }
+            if (method == null || method.length() == 0) method = "GET";
+            method = method.toUpperCase(Locale.US);
+
             int timeout = 15000;
-            try { timeout = Integer.parseInt(uri.getQueryParameter("timeout")); } catch (Exception ignore) {}
+            try { timeout = Integer.parseInt(timeoutStr); } catch (Exception ignore) {}
             if (timeout <= 0) timeout = 15000;
 
             Map<String, String> headers = new HashMap<String, String>();
@@ -145,13 +211,9 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception ignore) {}
             }
-            // 以下头由连接层控制，转发会被拒绝或干扰透明解压
-            headers.remove("host");
-            headers.remove("Host");
-            headers.remove("accept-encoding");
-            headers.remove("Accept-Encoding");
-            headers.remove("content-length");
-            headers.remove("Content-Length");
+            headers.remove("host"); headers.remove("Host");
+            headers.remove("accept-encoding"); headers.remove("Accept-Encoding");
+            headers.remove("content-length"); headers.remove("Content-Length");
 
             byte[] bodyBytes = null;
             if (bodyStr != null && bodyStr.length() > 0
@@ -159,10 +221,10 @@ public class MainActivity extends Activity {
                 bodyBytes = bodyStr.getBytes("UTF-8");
             }
 
-            String currentUrl = target;
+            String currentUrl = url;
             int redirects = 0;
             while (true) {
-                HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                HttpURLConnection conn = openConnection(currentUrl);
                 conn.setRequestMethod(method);
                 conn.setConnectTimeout(timeout);
                 conn.setReadTimeout(timeout);
@@ -174,26 +236,20 @@ public class MainActivity extends Activity {
                     conn.setRequestProperty("Accept", "*/*");
                 }
                 if (!headers.containsKey("User-Agent") && !headers.containsKey("user-agent")) {
-                    conn.setRequestProperty("User-Agent",
-                            "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36");
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36");
                 }
                 if (bodyBytes != null) {
                     conn.setDoOutput(true);
                     OutputStream os = conn.getOutputStream();
-                    os.write(bodyBytes);
-                    os.flush();
-                    os.close();
+                    os.write(bodyBytes); os.flush(); os.close();
                 }
 
                 int code = conn.getResponseCode();
                 String location = conn.getHeaderField("Location");
                 if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
                         && location != null && redirects < 6) {
-                    try {
-                        currentUrl = new URL(new URL(currentUrl), location).toString();
-                    } catch (Exception e) {
-                        currentUrl = location;
-                    }
+                    try { currentUrl = new URL(new URL(currentUrl), location).toString(); }
+                    catch (Exception e) { currentUrl = location; }
                     if (code == 303) { method = "GET"; bodyBytes = null; }
                     redirects++;
                     try { conn.disconnect(); } catch (Exception ignore) {}
@@ -201,7 +257,13 @@ public class MainActivity extends Activity {
                 }
 
                 InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                if (in == null) in = new ByteArrayInputStream(new byte[0]);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                if (in != null) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                    try { in.close(); } catch (Exception ignore) {}
+                }
 
                 String ctype = conn.getContentType();
                 String mime = "text/plain";
@@ -209,7 +271,7 @@ public class MainActivity extends Activity {
                 if (ctype != null) {
                     int semi = ctype.indexOf(';');
                     mime = semi > 0 ? ctype.substring(0, semi).trim() : ctype.trim();
-                    int ci = ctype.indexOf("charset=");
+                    int ci = ctype.toLowerCase(Locale.US).indexOf("charset=");
                     if (ci > 0) {
                         enc = ctype.substring(ci + 8).replace("\"", "").trim();
                         int sp = enc.indexOf(';');
@@ -218,24 +280,55 @@ public class MainActivity extends Activity {
                     }
                 }
 
-                Map<String, String> respHeaders = new HashMap<String, String>();
+                JSONObject respHeaders = new JSONObject();
                 for (Map.Entry<String, List<String>> h : conn.getHeaderFields().entrySet()) {
                     if (h.getKey() == null || h.getValue() == null || h.getValue().isEmpty()) continue;
-                    respHeaders.put(h.getKey(), h.getValue().get(0));
+                    try { respHeaders.put(h.getKey(), h.getValue().get(0)); } catch (Exception ignore) {}
                 }
-                respHeaders.put("Access-Control-Allow-Origin", "*");
 
-                return new WebResourceResponse(mime, enc, code, "OK", respHeaders, in);
+                out.put("ok", code >= 200 && code < 400);
+                out.put("statusCode", code);
+                out.put("statusMessage", conn.getResponseMessage() == null ? "" : conn.getResponseMessage());
+                out.put("contentType", mime);
+                out.put("headers", respHeaders);
+                out.put("body", new String(bos.toByteArray(), enc));
+                if (code >= 400) out.put("error", "HTTP " + code);
+                return out.toString();
             }
         } catch (Exception e) {
-            String msg = e.getMessage() == null ? "proxy error" : e.getMessage().replace("\"", "'");
-            return jsonResponse(502, "{\"ok\":false,\"error\":\"" + msg + "\"}");
+            try {
+                String msg = e.getMessage() == null ? "network error" : e.getMessage();
+                out.put("ok", false);
+                out.put("statusCode", 0);
+                out.put("error", msg.length() > 300 ? msg.substring(0, 300) : msg);
+            } catch (Exception ignore) {}
+            return out.toString();
         }
+    }
+
+    private HttpURLConnection openConnection(String urlStr) throws Exception {
+        URL u = new URL(urlStr);
+        HttpURLConnection conn;
+        if (proxyOn && proxyHost.length() > 0 && proxyPort > 0) {
+            Proxy p = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxyHost, proxyPort));
+            conn = (HttpURLConnection) u.openConnection(p);
+        } else {
+            conn = (HttpURLConnection) u.openConnection();
+        }
+        // 老车机强制启用 TLS 1.2（保留证书校验，不关闭安全验证）
+        try {
+            if ("https".equalsIgnoreCase(u.getProtocol())) {
+                SSLContext sc = SSLContext.getInstance("TLSv1.2");
+                sc.init(null, null, null);
+                ((javax.net.ssl.HttpsURLConnection) conn).setSSLSocketFactory(sc.getSocketFactory());
+            }
+        } catch (Exception ignore) {}
+        return conn;
     }
 
     private WebResourceResponse jsonResponse(int code, String json) {
         Map<String, String> headers = new HashMap<String, String>();
-        headers.put("Content-Type", "application/json");
+        headers.put("Content-Type", "application/json; charset=utf-8");
         headers.put("Access-Control-Allow-Origin", "*");
         return new WebResourceResponse("application/json", "UTF-8", code, "OK", headers,
                 new ByteArrayInputStream(json.getBytes()));
@@ -260,9 +353,7 @@ public class MainActivity extends Activity {
                 if (!dir.exists()) dir.mkdirs();
                 File f = new File(dir, filename);
                 FileOutputStream fos = new FileOutputStream(f);
-                fos.write(data);
-                fos.flush();
-                fos.close();
+                fos.write(data); fos.flush(); fos.close();
             }
             toast("歌单已导出到「下载」目录：" + filename);
         } catch (Exception e) {
@@ -270,48 +361,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 原生 WebDAV 请求（多端同步用，坚果云等国内可达；免浏览器 CORS） */
-    private String doWebdavRequest(String method, String url, String auth, String body) {
-        try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod(method);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(20000);
-            if (auth != null && auth.length() > 0) conn.setRequestProperty("Authorization", auth);
-            if ("PUT".equals(method) || "POST".equals(method)) {
-                conn.setDoOutput(true);
-                byte[] data = body == null ? new byte[0] : body.getBytes("UTF-8");
-                OutputStream os = conn.getOutputStream();
-                os.write(data);
-                os.flush();
-                os.close();
-            }
-            int code = conn.getResponseCode();
-            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-            if (in != null) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-                try { in.close(); } catch (Exception ignore) {}
-            }
-            JSONObject o = new JSONObject();
-            o.put("ok", code >= 200 && code < 300);
-            o.put("status", code);
-            o.put("body", new String(bos.toByteArray(), "UTF-8"));
-            return o.toString();
-        } catch (Exception e) {
-            String msg = e.getMessage() == null ? "network error" : e.getMessage();
-            return "{\"ok\":false,\"status\":0,\"error\":\"" + msg.replace("\"", "'") + "\"}";
-        }
-    }
-
     private void toast(final String msg) {
         runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                android.widget.Toast.makeText(MainActivity.this, msg,
-                        android.widget.Toast.LENGTH_LONG).show();
+            @Override public void run() {
+                android.widget.Toast.makeText(MainActivity.this, msg, android.widget.Toast.LENGTH_LONG).show();
             }
         });
     }

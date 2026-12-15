@@ -262,6 +262,7 @@ select.city-select {
   outline: none;
 }
 .sun-info { font-size: 20px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.diag-result { white-space: pre-line; line-height: 1.6; font-variant-numeric: tabular-nums; }
 
 .sync-input {
   min-height: 60px;

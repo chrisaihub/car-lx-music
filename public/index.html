@@ -107,14 +107,34 @@
             </div>
 
             <div class="settings-group">
+              <div class="settings-title">网络 / 代理（Clash）</div>
+              <div class="settings-desc">车机连手机热点、手机 Clash 开启「允许局域网连接」后，填手机 IP 与端口（默认 7890）。无需在车机装 Clash。</div>
+              <div class="settings-row">
+                <label>启用代理</label>
+                <div class="switch"><input type="checkbox" id="proxy-on" /><span class="slider"></span></div>
+              </div>
+              <div class="settings-row"><label>代理地址</label><input id="proxy-host" class="sync-input" placeholder="192.168.43.1 或服务器 IP" /></div>
+              <div class="settings-row"><label>端口</label><input id="proxy-port" class="sync-input" placeholder="7890" inputmode="numeric" /></div>
+              <div class="settings-row">
+                <label>网络自检</label>
+                <button id="btn-net-diag" class="ghost">开始检测</button>
+              </div>
+              <div class="settings-desc diag-result" id="net-diag-result">未检测</div>
+            </div>
+
+            <div class="settings-group">
               <div class="settings-title">多端同步</div>
-              <div class="settings-desc">车机无翻墙建议用「坚果云」（国内直连）；电脑/手机有翻墙可选 GitHub。</div>
+              <div class="settings-desc">Gitee 免费且国内直连（推荐）；坚果云/WebDAV 与 GitHub 可选。</div>
               <div class="settings-row">
                 <label>后端</label>
                 <div class="seg" id="sync-backend-seg">
+                  <button data-b="gitee">Gitee</button>
                   <button data-b="webdav">坚果云</button>
                   <button data-b="gist">GitHub</button>
                 </div>
+              </div>
+              <div id="sync-gitee-fields">
+                <div class="settings-row"><label>私人令牌</label><input id="sync-gitee-token" type="password" class="sync-input" placeholder="Gitee 私人访问令牌（勾选 gist 权限）" /></div>
               </div>
               <div id="sync-wd-fields">
                 <div class="settings-row"><label>WebDAV 地址</label><input id="sync-wd-base" class="sync-input" placeholder="https://dav.jianguoyun.com/dav/" /></div>
