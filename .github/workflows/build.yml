@@ -47,6 +47,9 @@ jobs:
           name: car-lx-music-apk
           path: 车载音乐.apk
 
+      - name: Prepare release asset (ASCII filename)
+        run: cp 车载音乐.apk CarLXMusic-android.apk
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -55,5 +58,5 @@ jobs:
           body: |
             车载洛雪音乐 APK（Android 5.0+，横屏车机）。
 
-            下载 `车载音乐.apk` 拷到车机安装即可，无需电脑服务器。
-          files: 车载音乐.apk
+            下载 `CarLXMusic-android.apk` 拷到车机安装即可，无需电脑服务器。
+          files: CarLXMusic-android.apk

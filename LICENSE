@@ -19,9 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-NOTE: The MIT license above covers the original code of this project
-(server, web UI, Android wrapper, build scripts). The third-party music
-source scripts under `public/sources/` are collected from the public
-internet and remain the property of their respective authors; they are
-included for learning and personal use only.
