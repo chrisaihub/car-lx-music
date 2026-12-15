@@ -1,0 +1,59 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'public/**'
+      - 'android/**'
+      - 'build-apk.sh'
+      - 'gen-sources-bundle.js'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android build tools (cmdline-tools + platform-34 + build-tools 34)
+        run: |
+          mkdir -p tools/sdk/cmdline-tools
+          curl -sSLo /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline
+          mv /tmp/cmdline/cmdline-tools tools/sdk/cmdline-tools/latest
+          yes | tools/sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/tools/sdk" --licenses > /dev/null
+          tools/sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/tools/sdk" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build APK
+        run: bash build-apk.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: car-lx-music-apk
+          path: 车载音乐.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: 车载音乐 v1.0.0
+          body: |
+            车载洛雪音乐 APK（Android 5.0+，横屏车机）。
+
+            下载 `车载音乐.apk` 拷到车机安装即可，无需电脑服务器。
+          files: 车载音乐.apk

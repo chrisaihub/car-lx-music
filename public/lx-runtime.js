@@ -1,0 +1,240 @@
+/**
+ * lx-runtime.js — 洛雪音乐源(LX Music Source)运行时
+ *
+ * 实现音源脚本所需的 globalThis.lx 沙箱：
+ *   - EVENT_NAMES / version
+ *   - request(url, options, callback)  —— 通过后端 /api/proxy 转发，规避浏览器跨域
+ *   - on(event, handler)               —— 脚本注册事件处理器（request / showConfigView）
+ *   - send(event, data)                —— 脚本向宿主发送事件（inited / updateAlert）
+ *
+ * 每个音源脚本在独立 function 作用域中执行，通过「按脚本实例化的 lx 对象」
+ * 精确追踪某个脚本注册了哪些音源（source），从而在播放/取歌词时正确回路由。
+ */
+(function (global) {
+  'use strict';
+
+  // APK 车机环境（WebView file://）通过原生拦截域名转发请求；Web 环境走同源 Node 服务器
+  const IS_APK = (typeof location !== 'undefined' && location.protocol === 'file:');
+  const PROXY_BASE = IS_APK ? 'https://lx-local-proxy' : '';
+
+  // 音源脚本可能引用的事件名（含扩展，覆盖绝大多数来源）
+  const EVENT_NAMES = {
+    request: 'request',
+    inited: 'inited',
+    updateAlert: 'updateAlert',
+    showConfigView: 'showConfigView',
+    updateMediaLists: 'updateMediaLists',
+    refreshMusicUrl: 'refreshMusicUrl',
+    setMediaInfo: 'setMediaInfo',
+    setStatus: 'setStatus',
+    log: 'log',
+    navigate: 'navigate',
+  };
+
+  const scripts = [];           // 已加载脚本元信息
+  const requestHandlers = [];   // { scriptId, fn }
+  const configHandlers = [];    // { scriptId, fn }
+  const sourceList = [];        // 扁平化音源列表
+  const hostListeners = {};     // 宿主侧监听 send 事件的回调
+
+  // ---------- request：转发到后端代理 ----------
+  function request(url, options, callback) {
+    options = options || {};
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = Object.assign({}, options.headers || {});
+    let body = options.body;
+
+    if (options.form) {
+      body = Object.keys(options.form)
+        .map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(options.form[k]))
+        .join('&');
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    } else if (options.formData) {
+      const boundary = '----lx' + Math.random().toString(36).slice(2);
+      const parts = [];
+      Object.keys(options.formData).forEach((k) => {
+        parts.push('--' + boundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + options.formData[k] + '\r\n');
+      });
+      parts.push('--' + boundary + '--\r\n');
+      body = parts.join('');
+      headers['Content-Type'] = 'multipart/form-data; boundary=' + boundary;
+    }
+
+    if (body && typeof body === 'object' && !(body instanceof ArrayBuffer)) {
+      body = JSON.stringify(body);
+      if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    }
+
+    const payload = {
+      url: url,
+      method: method,
+      headers: headers,
+      body: body == null ? '' : String(body),
+      timeout: options.timeout || 15000,
+    };
+
+    const handleData = (data) => {
+      if (!data.ok) {
+        callback(new Error(data.error || ('HTTP ' + data.statusCode)), null);
+        return;
+      }
+      let parsedBody = data.body;
+      // 自动把 JSON 响应解析为对象，兼容 `r.body.code` 与 `JSON.parse(r.body)` 两种写法
+      if (data.body && /json/i.test(data.contentType || '')) {
+        try { parsedBody = JSON.parse(data.body); } catch (e) { /* 保持字符串 */ }
+      }
+      const response = {
+        statusCode: data.statusCode,
+        statusMessage: data.statusMessage,
+        headers: data.headers || {},
+        body: parsedBody,
+      };
+      // 兼容三种回调签名：(err,resp)、(err,resp,body)
+      callback(null, response, parsedBody);
+    };
+
+    if (IS_APK) {
+      // APK：GET 传参走原生 WebView 拦截（lx-local-proxy），由 MainActivity 用 HttpURLConnection 转发
+      const q = '?url=' + encodeURIComponent(payload.url)
+        + '&method=' + encodeURIComponent(payload.method)
+        + '&headers=' + encodeURIComponent(JSON.stringify(payload.headers))
+        + '&body=' + encodeURIComponent(payload.body)
+        + '&timeout=' + payload.timeout;
+      fetch(PROXY_BASE + '/api/proxy' + q)
+        .then((r) => r.json())
+        .then(handleData)
+        .catch((e) => callback(e, null));
+    } else {
+      fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then((r) => r.json())
+        .then(handleData)
+        .catch((e) => callback(e, null));
+    }
+  }
+
+  // ---------- 按脚本实例化 lx 对象 ----------
+  function makeScriptApi(scriptId, scriptName) {
+    return {
+      EVENT_NAMES,
+      version: '2.0.0',
+      env: 'browser',
+      request,
+      on: function (event, handler) {
+        if (event === EVENT_NAMES.request) {
+          requestHandlers.push({ scriptId: scriptId, fn: handler });
+        } else if (event === EVENT_NAMES.showConfigView) {
+          configHandlers.push({ scriptId: scriptId, fn: handler });
+        }
+      },
+      send: function (event, data) {
+        if (event === EVENT_NAMES.inited) {
+          registerSources(scriptId, scriptName, data);
+        } else if (event === EVENT_NAMES.updateAlert) {
+          console.log('[lx] update alert:', data);
+        }
+        (hostListeners[event] || []).forEach((cb) => { try { cb(data); } catch (e) {} });
+      },
+    };
+  }
+
+  function registerSources(scriptId, scriptName, data) {
+    let map = data && data.sources ? data.sources : data;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return;
+    Object.keys(map).forEach((platform) => {
+      const def = map[platform];
+      if (!def || typeof def !== 'object') return;
+      // 过滤非音源的元信息键
+      if (['update', 'version', 'openDevTools', 'name', 'description'].includes(platform)) return;
+      const actions = Array.isArray(def.actions) ? def.actions : [];
+      const qualitys = Array.isArray(def.qualitys) ? def.qualitys : ['128k', '320k', 'flac'];
+      sourceList.push({
+        key: scriptId + ':' + platform,
+        scriptId: scriptId,
+        scriptName: scriptName,
+        platform: platform,
+        name: def.name || platform,
+        type: def.type || 'music',
+        actions: actions,
+        qualitys: qualitys,
+        def: def,
+      });
+    });
+  }
+
+  // ---------- 加载音源脚本 ----------
+  function loadScript(name, code) {
+    const id = scripts.length;
+    scripts.push({ id: id, name: name, code: code });
+    const realGlobal = (typeof window !== 'undefined') ? window : globalThis;
+    const scriptLx = makeScriptApi(id, name);
+
+    // 每个脚本使用独立的 globalThis/window/self 作用域对象：
+    //   - 拥有自己的 lx（send/on/request 已按脚本闭包绑定，异步回调也能正确归属）
+    //   - 其余全局（console/crypto/JSON/setTimeout/document 等）通过原型链回落到真实全局
+    const scope = Object.create(realGlobal);
+    scope.lx = scriptLx;
+    scope.env = 'browser';
+
+    try {
+      const fn = new Function('globalThis', 'self', 'window', code);
+      fn.call(scope, scope, scope, scope);
+    } catch (e) {
+      console.error('[lx] 脚本加载失败:', name, e);
+    }
+    return id;
+  }
+
+  // ---------- 调用某脚本的 request 处理器 ----------
+  function invokeRequest(scriptId, source, action, info) {
+    const handler = requestHandlers.find((h) => h.scriptId === scriptId);
+    if (!handler) return Promise.reject(new Error('该音源未注册请求处理器'));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err, result) => {
+        if (settled) return;
+        settled = true;
+        err ? reject(err) : resolve(result);
+      };
+      try {
+        if (handler.fn.length >= 2) {
+          // 回调风格
+          handler.fn({ source: source, action: action, info: info }, done);
+        } else {
+          const ret = handler.fn({ source: source, action: action, info: info });
+          if (ret && typeof ret.then === 'function') {
+            ret.then((r) => done(null, r), (e) => done(e));
+          } else {
+            done(null, ret);
+          }
+        }
+      } catch (e) {
+        done(e);
+      }
+      setTimeout(() => { if (!settled) { settled = true; reject(new Error('请求超时')); } }, 25000);
+    });
+  }
+
+  // ---------- 宿主 API ----------
+  const api = {
+    EVENT_NAMES,
+    version: '2.0.0',
+    loadScript,
+    getScripts: () => scripts.slice(),
+    getSourceList: () => sourceList.slice(),
+    findSource: (key) => sourceList.find((s) => s.key === key),
+    searchSources: () => sourceList.filter((s) => s.actions.includes('search') || s.actions.includes('musicSearch')),
+    hasLyric: (key) => { const s = sourceList.find((x) => x.key === key); return !!s && s.actions.includes('lyric'); },
+    hasPic: (key) => { const s = sourceList.find((x) => x.key === key); return !!s && s.actions.includes('pic'); },
+    invokeRequest,
+    onEvent: (event, cb) => {
+      (hostListeners[event] = hostListeners[event] || []).push(cb);
+    },
+  };
+
+  global.__LX_API__ = api;
+  global.LX = api;
+})(typeof window !== 'undefined' ? window : globalThis);

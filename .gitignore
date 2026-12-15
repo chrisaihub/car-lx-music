@@ -1,0 +1,11 @@
+# 构建工具与产物（约 1.1GB，CI 或本地首次构建时自动下载）
+tools/*
+!tools/README.md
+android/build/
+*.idsig
+
+# 依赖 / 系统文件
+node_modules/
+.DS_Store
+Thumbs.db
+*.log

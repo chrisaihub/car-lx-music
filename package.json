@@ -1,0 +1,14 @@
+{
+  "name": "car-lx-music",
+  "version": "1.0.0",
+  "description": "车规级洛雪音乐播放器（车载大屏版，零依赖）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT",
+  "private": true
+}
