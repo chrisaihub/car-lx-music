@@ -48,6 +48,36 @@
 
 ## 🚀 部署运行
 
+### 方式 ⭐：在线网页版（免 U 盘、随时更新，推荐）
+
+网页版已部署上线，**车机 / 手机 / 电脑浏览器打开同一个网址即可**，无需安装、无需 U 盘：
+
+> 在线地址：`https://car-lx-music.app.workbuddy.host/?sharecode=R24HXIUL2U`
+
+- 首次打开会自动记住登录态（Cookie 30 天），之后浏览器收藏夹一键直达
+- 车机建议把该网址**添加到桌面/书签**，开机全屏浏览器直接打开
+- 三端访问同一网址，播放列表用「多端同步」（Gitee）即可互通
+
+**更新流程（核心优势）**：代码改完后，在有 WorkBuddy 的机器上：
+
+```bash
+cd car-lx-music && ./sync-web.sh        # 把 public/ 同步到发布目录 car-lx-music-web/
+```
+
+然后让 WorkBuddy 重新发布 `car-lx-music-web/` 目录即可 —— **链接不变，车机刷新就是新版**，
+彻底告别每次拷 U 盘。发布目录只含运行必需文件（1.4MB），不含 1.1GB 构建工具链。
+
+**绑定自己的域名**：发布平台不提供原生域名绑定，需用反向代理。仓库已附
+[`cloudflare-worker.js`](cloudflare-worker.js)（Cloudflare Workers 免费方案）：
+
+1. 域名 NS 接入 Cloudflare → Workers & Pages → Create Worker → 粘贴脚本 → Deploy
+2. Worker → Settings → Triggers → Custom Domains → 添加 `music.你的域名.com`
+3. 车机收藏 `https://music.你的域名.com`
+
+脚本会自动注入 `sharecode` 并透传 POST 代理请求；若将来重新发布后 sharecode 变化，
+只需改脚本顶部两个常量重新部署。国内访问 Cloudflare 速度尚可；若域名已在国内 CDN /
+自建服务器，用 Nginx `proxy_pass` 反代到上面的在线地址同样可行。
+
 ### 方式 0：直接安装 APK 到车机（推荐，完全独立运行）
 
 仓库根目录已构建好 **`车载音乐.apk`**（约 400KB，兼容 Android 5.0+ 所有车机），
@@ -171,6 +201,9 @@ car-lx-music/
 ├── package.json
 ├── test-e2e.js           # Web 模式端到端自测（node test-e2e.js）
 ├── test-apk-path.js      # 模拟 APK 原生桥路径的自测（需先启动 server.js）
+├── sync-web.sh           # 同步前端到网页发布目录（更新网页版第一步）
+├── cloudflare-worker.js  # 自有域名反向代理（Cloudflare Workers）
+├── ../car-lx-music-web/  # 网页版发布目录（精简，1.4MB，由 sync-web.sh 生成）
 ├── LICENSE               # MIT
 ├── .github/workflows/    # CI：自动构建 APK 并发布 Release
 └── public/
