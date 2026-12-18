@@ -20,6 +20,8 @@ const APP_UA = 'CarLXMusic/2.0';
 const UPDATE_MANIFEST = 'app-update.json';
 // APK（file:// 环境）无法读取同级清单，走统一的代理通道拉取远端清单（免费公开仓库，零付费）
 const UPDATE_MANIFEST_REMOTE = 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json';
+// 远端清单候选顺序：自有域名优先（国内直连稳定、零成本），GitHub raw 兜底
+const UPDATE_MANIFEST_SOURCES = ['https://carmusic.chrishub.top/app-update.json', UPDATE_MANIFEST_REMOTE];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
   version: '2.0.0',
@@ -2328,27 +2330,26 @@ function isNewerVersion(remote) {
   return r > versionCodeOf(APP_VERSION);
 }
 
-// 拉取更新清单：APK 走原生桥（绝对地址），Web 走同目录相对路径；都失败再用远端清单兜底
+// 拉取更新清单：优先自有域名（国内直连稳定，零成本），再回退 GitHub raw
+// Web：同目录相对路径 → 自有域名 → raw；APK：自有域名 → raw（原生桥走绝对地址）
 async function fetchUpdateManifest() {
-  if (window.NativeBridge && window.NativeBridge.httpRequest) {
-    const abs = UPDATE_MANIFEST_REMOTE;
-    const d = await httpJson('GET', abs, { 'accept': 'application/json' }, '', 8000);
-    const body = parseJsonBody(d);
-    if (body && body.version) return body;
-    return null;
+  const inApp = !!(window.NativeBridge && window.NativeBridge.httpRequest);
+  if (!inApp) {
+    try {
+      const r = await fetch(UPDATE_MANIFEST + '?t=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) {
+        const body = await r.json();
+        if (body && body.version) return body;
+      }
+    } catch (e) { /* 落到自有域名清单 */ }
   }
-  try {
-    const r = await fetch(UPDATE_MANIFEST + '?t=' + Date.now(), { cache: 'no-store' });
-    if (r.ok) {
-      const body = await r.json();
+  for (const url of UPDATE_MANIFEST_SOURCES) {
+    try {
+      const d = await httpJson('GET', url + '?t=' + Date.now(), { 'accept': 'application/json' }, '', 8000);
+      const body = parseJsonBody(d);
       if (body && body.version) return body;
-    }
-  } catch (e) { /* 落到远端清单兜底 */ }
-  try {
-    const d = await httpJson('GET', UPDATE_MANIFEST_REMOTE, { 'accept': 'application/json' }, '', 8000);
-    const body = parseJsonBody(d);
-    if (body && body.version) return body;
-  } catch (e) { /* 忽略 */ }
+    } catch (e) { /* 换下一个源 */ }
+  }
   return null;
 }
 
