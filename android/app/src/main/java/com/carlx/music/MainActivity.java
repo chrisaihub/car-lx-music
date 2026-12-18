@@ -2,6 +2,7 @@ package com.carlx.music;
 
 import android.app.Activity;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
@@ -76,11 +77,21 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false); // 车机允许自动播放
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/1.1");
+        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/2.0");
         s.setGeolocationEnabled(true); // 自动主题需要定位
 
         // 兼容旧版前端：lx-local-proxy 的 GET 请求也翻译成包装 JSON
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleExternalUrl(url);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleExternalUrl(request.getUrl() == null ? "" : request.getUrl().toString());
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -147,6 +158,14 @@ public class MainActivity extends Activity {
                 } catch (Exception e) { return "{\"on\":false}"; }
             }
 
+            /** v2.0：交给系统浏览器 / 下载器 / 安装器处理（APK 在线更新用） */
+            @JavascriptInterface
+            public void openUrl(final String url) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { openExternal(url); }
+                });
+            }
+
             @JavascriptInterface
             public void webdavRequest(final String method, final String url, final String auth,
                                       final String body, final String cbId) {
@@ -166,6 +185,60 @@ public class MainActivity extends Activity {
 
         webView.loadUrl(LOCAL_URL);
         setContentView(webView);
+    }
+
+    /**
+     * v2.0：WebView 内点击链接的去向判断。
+     * 返回 true 表示已交给系统处理（WebView 不再自行加载）。
+     *  - .apk 下载链接：交给系统下载器/安装器（application/vnd.android.package-archive）
+     *  - 非本站域名（非 file:///android_asset、非 localhost）的 http(s) 链接：交给系统浏览器
+     * 注意：lx-local-proxy 与本站页面路由仍由 WebView 自行处理，代理逻辑不受影响。
+     */
+    private boolean handleExternalUrl(String url) {
+        if (url == null || url.length() == 0) return false;
+        String lower = url.toLowerCase(Locale.US);
+        String pathOnly = lower;
+        int q = pathOnly.indexOf('?');
+        if (q > 0) pathOnly = pathOnly.substring(0, q);
+
+        if (pathOnly.endsWith(".apk")) {
+            openExternal(url);
+            return true;
+        }
+        if (!(lower.startsWith("http://") || lower.startsWith("https://"))) {
+            return false; // file://、lx-local-proxy、about: 等继续由 WebView 处理
+        }
+        if (lower.startsWith("file:///android_asset/")) return false;
+
+        String host = "";
+        try { host = Uri.parse(url).getHost(); } catch (Exception ignore) {}
+        if (host == null) host = "";
+        host = host.toLowerCase(Locale.US);
+        boolean localHost = host.length() == 0 || "localhost".equals(host)
+                || "127.0.0.1".equals(host) || "lx-local-proxy".equals(host);
+        if (localHost) return false;
+
+        openExternal(url);
+        return true;
+    }
+
+    /** 用系统 Intent 打开链接；.apk 显式声明安装包类型，让系统下载器/安装器接住 */
+    private void openExternal(String url) {
+        if (url == null || url.length() == 0) return;
+        try {
+            String lower = url.toLowerCase(Locale.US);
+            Intent intent;
+            if (lower.contains(".apk")) {
+                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                intent.setType("application/vnd.android.package-archive");
+            } else {
+                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            toast("无法打开链接：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
     }
 
     private void loadProxy() {

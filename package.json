@@ -1,7 +1,7 @@
 {
   "name": "car-lx-music",
-  "version": "1.0.0",
-  "description": "车规级洛雪音乐播放器（车载大屏版，零依赖）",
+  "version": "2.0.0",
+  "description": "车规级洛雪音乐播放器 2.0（车载大屏版，零依赖；新增搜索历史、网易云风格歌词播放页、列表修复与 APK 在线更新）",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

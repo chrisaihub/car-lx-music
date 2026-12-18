@@ -39,6 +39,13 @@
             <input id="search-input" type="search" inputmode="search" placeholder="搜索歌曲 / 歌手 / 专辑" autocomplete="off" />
             <button id="btn-search" class="primary">搜索</button>
           </div>
+          <div id="search-history" class="hidden">
+            <div class="history-head">
+              <div class="history-title">最近搜索</div>
+              <button id="history-clear" class="ghost">清空</button>
+            </div>
+            <div class="history-chips" id="history-chips"></div>
+          </div>
           <div id="search-results" class="list"></div>
           <div id="search-hint" class="hint">输入关键词，点搜索。已聚合 QQ / 网易 / 酷狗 / 酷我 / 咪咕 等平台。</div>
         </div>
@@ -161,11 +168,29 @@
             </div>
 
             <div class="settings-group">
+              <div class="settings-title">关于 / 更新</div>
+              <div class="settings-row">
+                <label>当前版本</label>
+                <span id="app-version" class="settings-value">v2.0.0</span>
+              </div>
+              <div class="settings-row">
+                <label>上次检查</label>
+                <span id="update-checked-at" class="settings-value">从未检查</span>
+              </div>
+              <div class="settings-row">
+                <label>检查更新</label>
+                <button id="btn-check-update" class="ghost">检查更新</button>
+              </div>
+              <div class="settings-desc" id="update-result">点「检查更新」获取最新版本</div>
+              <button id="btn-do-update" class="primary update-btn hidden">立即更新</button>
+            </div>
+
+            <div class="settings-group">
               <div class="settings-title">数据</div>
               <div class="settings-row">
                 <button id="btn-clear-data" class="danger">清空本地数据</button>
               </div>
-              <div class="settings-desc" id="about-txt">车规级洛雪音乐 · 大屏触控版</div>
+              <div class="settings-desc" id="about-txt">车规级洛雪音乐 · 大屏触控版 v2.0.0</div>
             </div>
           </div>
         </div>
@@ -192,19 +217,46 @@
     </footer>
   </div>
 
-  <!-- 全屏播放视图 -->
+  <!-- 全屏播放视图（网易云风格：左侧唱片 + 右侧歌词/进度/控制） -->
   <div id="nowplaying" class="hidden">
-    <button id="np-close" class="np-close">‹</button>
-    <div id="np-art-big-wrap"><img id="np-art-big" alt="" /></div>
-    <div id="np-big-title"></div>
-    <div id="np-big-artist"></div>
-    <div id="np-lyrics">
-      <div class="lyrics-inner" id="lyrics-inner"></div>
+    <div id="np-bg">
+      <img id="np-bg-img" alt="" />
+      <div id="np-bg-mask"></div>
     </div>
-    <div id="np-big-controls">
-      <button id="npb-prev">⏮</button>
-      <button id="npb-play">▶</button>
-      <button id="npb-next">⏭</button>
+    <button id="np-close" class="np-close">‹</button>
+    <div class="np-page">
+      <div class="np-left">
+        <div id="np-vinyl">
+          <div id="np-vinyl-disc">
+            <img id="np-art-big" alt="" />
+          </div>
+          <div id="np-vinyl-hole"></div>
+        </div>
+      </div>
+      <div class="np-right">
+        <div class="np-head">
+          <div id="np-big-title">未在播放</div>
+          <div id="np-big-artist">搜索歌曲开始播放</div>
+        </div>
+        <div id="np-lyrics">
+          <div class="lyrics-inner" id="lyrics-inner"></div>
+        </div>
+        <div class="np-progress-wrap">
+          <div class="np-time"><span id="np-cur-big">00:00</span><span id="np-dur-big">00:00</span></div>
+          <div id="npb-progress" class="np-progress">
+            <div id="npb-progress-fill" class="np-progress-fill"></div>
+            <div id="npb-progress-knob" class="np-progress-knob"></div>
+          </div>
+        </div>
+        <div id="np-big-controls">
+          <button id="npb-prev" title="上一首">⏮</button>
+          <button id="npb-play" title="播放/暂停">▶</button>
+          <button id="npb-next" title="下一首">⏭</button>
+          <button id="npb-mode" title="播放模式：列表循环">🔁</button>
+          <button id="npb-fav" title="收藏">♡</button>
+          <button id="npb-add" title="加入列表">＋</button>
+        </div>
+      </div>
     </div>
   </div>
 
