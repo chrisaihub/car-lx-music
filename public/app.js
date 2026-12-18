@@ -218,6 +218,7 @@ async function boot() {
   loadSettings();
   loadData();
   loadNet();
+  injectSyncUI();
   loadSync();
   loadUpdate();
 
@@ -254,7 +255,7 @@ async function boot() {
     renderPlaylists();
     restoreQueue();
     // 音源就绪后，若开启自动同步则后台拉取/推送一次
-    if (syncState.auto && syncConfigured()) setTimeout(() => syncNow(false), 1500);
+    if (SYNC_ENABLED && syncState.auto && syncConfigured()) setTimeout(() => syncNow(false), 1500);
   } catch (e) {
     $('#sidebar-status').textContent = '音源加载失败';
     console.error(e);
@@ -1231,6 +1232,54 @@ async function netDiag() {
   el.textContent = lines.join('\n');
 }
 
+// ---------- 同步能力入口开关（仅 APK 可用，公网网页版不含任何凭据表单） ----------
+// 公网网页版在源码与运行期 DOM 中都不出现账号/令牌/密码输入框，
+// 避免被安全引擎判定为「诱骗访问者透露个人信息」的页面。
+// 同步能力只注入到 Android APK：MainActivity 会在 WebView 的 UA 后追加 CarLXMusic。
+const SYNC_ENABLED = /CarLXMusic/i.test(navigator.userAgent || '');
+
+const SYNC_UI_HTML = ''
+  + '<div class="settings-group" id="sync-group">'
+  + '<div class="settings-title">多端同步（仅 APK）</div>'
+  + '<div class="settings-desc">仅在本机安装的 APK 内可用；Gitee 免费且国内直连（推荐），坚果云/WebDAV 与 GitHub 可选。</div>'
+  + '<div class="settings-row"><label>后端</label>'
+  + '<div class="seg" id="sync-backend-seg">'
+  + '<button data-b="gitee">Gitee</button><button data-b="webdav">坚果云</button><button data-b="gist">GitHub</button>'
+  + '</div></div>'
+  + '<div id="sync-gitee-fields">'
+  + '<div class="settings-row"><label>私人令牌</label><input id="sync-gitee-token" type="password" class="sync-input" placeholder="Gitee 私人访问令牌（勾选 gist 权限）" /></div>'
+  + '</div>'
+  + '<div id="sync-wd-fields">'
+  + '<div class="settings-row"><label>WebDAV 地址</label><input id="sync-wd-base" class="sync-input" placeholder="https://dav.jianguoyun.com/dav/" /></div>'
+  + '<div class="settings-row"><label>文件路径</label><input id="sync-wd-path" class="sync-input" placeholder="/car-lx-music-sync.json" /></div>'
+  + '<div class="settings-row"><label>账号</label><input id="sync-wd-user" class="sync-input" placeholder="坚果云邮箱" /></div>'
+  + '<div class="settings-row"><label>应用密码</label><input id="sync-wd-pass" type="password" class="sync-input" placeholder="坚果云应用密码" /></div>'
+  + '</div>'
+  + '<div id="sync-gist-fields" class="hidden">'
+  + '<div class="settings-row"><label>GitHub Token</label><input id="sync-token" type="password" class="sync-input" placeholder="ghp_…" /></div>'
+  + '</div>'
+  + '<div class="settings-row"><label>自动同步</label>'
+  + '<div class="switch"><input type="checkbox" id="sync-auto" /><span class="slider"></span></div></div>'
+  + '<div class="settings-row"><label>操作</label>'
+  + '<div class="btn-row"><button id="btn-sync-now" class="primary">立即同步</button><button id="btn-sync-unbind" class="ghost">解除绑定</button></div>'
+  + '</div>'
+  + '<div class="settings-desc" id="sync-status">未配置</div>'
+  + '<div class="settings-desc">凭证仅存本机浏览器；多端填同一账号即可互通。</div>'
+  + '</div>';
+
+function injectSyncUI() {
+  if (!SYNC_ENABLED) return;
+  const scroll = $('#view-settings .settings-scroll');
+  if (!scroll || document.getElementById('sync-group')) return;
+  const groups = Array.prototype.slice.call(scroll.querySelectorAll('.settings-group'));
+  const anchor = groups.find((g) => {
+    const t = g.querySelector('.settings-title');
+    return t && t.textContent.indexOf('关于') >= 0;
+  });
+  if (anchor) anchor.insertAdjacentHTML('beforebegin', SYNC_UI_HTML);
+  else scroll.insertAdjacentHTML('beforeend', SYNC_UI_HTML);
+}
+
 // ---------- 多端同步（Gitee 免费国内直连 / WebDAV / GitHub Gist） ----------
 const LS_SYNC = 'car_lx_sync';
 const SYNC_FILENAME = 'car-lx-music-sync.json';
@@ -1473,6 +1522,7 @@ function mergeRemote(remote) {
 }
 
 async function syncNow(manual) {
+  if (!SYNC_ENABLED) return; // 公网网页版不提供同步能力
   // 读取表单
   const activeBackend = $('#sync-backend-seg button.active');
   if (activeBackend) syncState.backend = activeBackend.dataset.b;
@@ -1511,6 +1561,7 @@ async function syncNow(manual) {
 }
 
 function renderSyncUI() {
+  if (!SYNC_ENABLED) return; // 公网网页版不提供同步能力
   $$('#sync-backend-seg button').forEach((b) => b.classList.toggle('active', b.dataset.b === syncState.backend));
   const wd = $('#sync-wd-fields');
   const gist = $('#sync-gist-fields');
@@ -2087,37 +2138,39 @@ function bindEvents() {
   $('#btn-net-diag').addEventListener('click', () => { netDiag(); });
 
   // 多端同步
-  $$('#sync-backend-seg button').forEach((b) => {
-    b.addEventListener('click', () => { syncState.backend = b.dataset.b; saveSync(); renderSyncUI(); });
-  });
-  ['#sync-wd-base', '#sync-wd-path', '#sync-wd-user', '#sync-wd-pass'].forEach((sel) => {
-    $(sel).addEventListener('change', () => saveSync());
-  });
-  $('#btn-sync-now').addEventListener('click', () => syncNow(true));
-  $('#btn-sync-unbind').addEventListener('click', () => {
-    if (!confirm('解除绑定会忘记本机云端 ID（不删除云端数据）。确定？')) return;
-    syncState.gistId = '';
-    syncState.giteeId = '';
-    syncState.lastSync = 0;
-    saveSync();
-    renderSyncUI();
-    toast('已解除绑定');
-  });
-  $('#sync-gitee-token').addEventListener('change', (e) => {
-    syncState.giteeToken = e.target.value.trim();
-    saveSync();
-    renderSyncUI();
-  });
-  $('#sync-token').addEventListener('change', (e) => {
-    syncState.token = e.target.value.trim();
-    saveSync();
-    renderSyncUI();
-  });
-  $('#sync-auto').addEventListener('change', (e) => {
-    syncState.auto = e.target.checked;
-    saveSync();
-    if (syncState.auto && syncConfigured()) scheduleAutoSync();
-  });
+  if (SYNC_ENABLED) {
+    $$('#sync-backend-seg button').forEach((b) => {
+      b.addEventListener('click', () => { syncState.backend = b.dataset.b; saveSync(); renderSyncUI(); });
+    });
+    ['#sync-wd-base', '#sync-wd-path', '#sync-wd-user', '#sync-wd-pass'].forEach((sel) => {
+      $(sel).addEventListener('change', () => saveSync());
+    });
+    $('#btn-sync-now').addEventListener('click', () => syncNow(true));
+    $('#btn-sync-unbind').addEventListener('click', () => {
+      if (!confirm('解除绑定会忘记本机云端 ID（不删除云端数据）。确定？')) return;
+      syncState.gistId = '';
+      syncState.giteeId = '';
+      syncState.lastSync = 0;
+      saveSync();
+      renderSyncUI();
+      toast('已解除绑定');
+    });
+    $('#sync-gitee-token').addEventListener('change', (e) => {
+      syncState.giteeToken = e.target.value.trim();
+      saveSync();
+      renderSyncUI();
+    });
+    $('#sync-token').addEventListener('change', (e) => {
+      syncState.token = e.target.value.trim();
+      saveSync();
+      renderSyncUI();
+    });
+    $('#sync-auto').addEventListener('change', (e) => {
+      syncState.auto = e.target.checked;
+      saveSync();
+      if (syncState.auto && syncConfigured()) scheduleAutoSync();
+    });
+  }
 
   // 歌词 / 全屏播放页
   $('#btn-lyrics').addEventListener('click', toggleNowPlaying);

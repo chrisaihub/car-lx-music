@@ -130,44 +130,6 @@
             </div>
 
             <div class="settings-group">
-              <div class="settings-title">多端同步</div>
-              <div class="settings-desc">Gitee 免费且国内直连（推荐）；坚果云/WebDAV 与 GitHub 可选。</div>
-              <div class="settings-row">
-                <label>后端</label>
-                <div class="seg" id="sync-backend-seg">
-                  <button data-b="gitee">Gitee</button>
-                  <button data-b="webdav">坚果云</button>
-                  <button data-b="gist">GitHub</button>
-                </div>
-              </div>
-              <div id="sync-gitee-fields">
-                <div class="settings-row"><label>私人令牌</label><input id="sync-gitee-token" type="password" class="sync-input" placeholder="Gitee 私人访问令牌（勾选 gist 权限）" /></div>
-              </div>
-              <div id="sync-wd-fields">
-                <div class="settings-row"><label>WebDAV 地址</label><input id="sync-wd-base" class="sync-input" placeholder="https://dav.jianguoyun.com/dav/" /></div>
-                <div class="settings-row"><label>文件路径</label><input id="sync-wd-path" class="sync-input" placeholder="/car-lx-music-sync.json" /></div>
-                <div class="settings-row"><label>账号</label><input id="sync-wd-user" class="sync-input" placeholder="坚果云邮箱" /></div>
-                <div class="settings-row"><label>应用密码</label><input id="sync-wd-pass" type="password" class="sync-input" placeholder="坚果云应用密码" /></div>
-              </div>
-              <div id="sync-gist-fields" class="hidden">
-                <div class="settings-row"><label>GitHub Token</label><input id="sync-token" type="password" class="sync-input" placeholder="ghp_…" /></div>
-              </div>
-              <div class="settings-row">
-                <label>自动同步</label>
-                <div class="switch"><input type="checkbox" id="sync-auto" /><span class="slider"></span></div>
-              </div>
-              <div class="settings-row">
-                <label>操作</label>
-                <div class="btn-row">
-                  <button id="btn-sync-now" class="primary">立即同步</button>
-                  <button id="btn-sync-unbind" class="ghost">解除绑定</button>
-                </div>
-              </div>
-              <div class="settings-desc" id="sync-status">未配置</div>
-              <div class="settings-desc">凭证仅存本机；三端填同一账号即可互通。</div>
-            </div>
-
-            <div class="settings-group">
               <div class="settings-title">关于 / 更新</div>
               <div class="settings-row">
                 <label>当前版本</label>
@@ -189,6 +151,10 @@
               <div class="settings-title">数据</div>
               <div class="settings-row">
                 <button id="btn-clear-data" class="danger">清空本地数据</button>
+              </div>
+              <div class="settings-row">
+                <label>隐私说明</label>
+                <a class="settings-value" href="privacy.html" target="_blank" rel="noopener">查看</a>
               </div>
               <div class="settings-desc" id="about-txt">车规级洛雪音乐 · 大屏触控版 v2.0.0</div>
             </div>
