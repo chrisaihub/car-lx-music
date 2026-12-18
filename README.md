@@ -92,35 +92,47 @@ v2.0 在 v1.1 基础上做四项改造，**不新增任何 npm 依赖、不引�
 
 ## 🚀 部署运行
 
-### 方式 ⭐：在线网页版（免 U 盘、随时更新，推荐）
+### 方式 ⭐：在线网页版（GitHub Pages 自动部署，推荐）
 
 网页版已部署上线，**车机 / 手机 / 电脑浏览器打开同一个网址即可**，无需安装、无需 U 盘：
 
-> 在线地址：`https://car-lx-music.app.workbuddy.host/?sharecode=R24HXIUL2U`
+> 在线地址：`https://carmusic.chrishub.top/`
+> 静态站源：`https://chrisaihub.github.io/car-lx-music/`（GitHub Pages，公开可直连）
 
-- 首次打开会自动记住登录态（Cookie 30 天），之后浏览器收藏夹一键直达
+- 首次打开会自动记住登录态，之后浏览器收藏夹一键直达
 - 车机建议把该网址**添加到桌面/书签**，开机全屏浏览器直接打开
-- 三端访问同一网址，播放列表用「多端同步」（Gitee）即可互通
+- 三端访问同一网址，播放列表用「多端同步」（WebDAV/Gitee）即可互通
 
-**更新流程（核心优势）**：代码改完后，在有 WorkBuddy 的机器上：
+**更新流程（核心优势）**：代码改完直接推仓库，无需任何本地发布动作：
 
 ```bash
-cd car-lx-music && ./sync-web.sh        # 把 public/ 同步到发布目录 car-lx-music-web/
+git push origin main      # 推送后 Actions 自动部署 Pages（约 1 分钟）
 ```
 
-然后让 WorkBuddy 重新发布 `car-lx-music-web/` 目录即可 —— **链接不变，车机刷新就是新版**，
-彻底告别每次拷 U 盘。发布目录只含运行必需文件（1.4MB），不含 1.1GB 构建工具链。
+车机刷新页面即是新版 —— 彻底告别 `sync-web.sh` + 手动重新发布。
+缓存策略：网关对静态资源做 10 分钟粒度分片，任何一次 push 最迟 10 分钟内全量刷新。
 
-**绑定自己的域名**：发布平台不提供原生域名绑定，需用反向代理。仓库已附
-[`cloudflare-worker.js`](cloudflare-worker.js)（Cloudflare Workers 免费方案）：
+**网关结构**：`https://carmusic.chrishub.top/` 由 Cloudflare Worker（
+[`cloudflare-worker.js`](cloudflare-worker.js)）承接：
 
-1. 域名 NS 接入 Cloudflare → Workers & Pages → Create Worker → 粘贴脚本 → Deploy
-2. Worker → Settings → Triggers → Custom Domains → 添加 `music.你的域名.com`
-3. 车机收藏 `https://music.你的域名.com`
+| 请求 | 处理方式 |
+| --- | --- |
+| `/api/proxy` | Worker 边缘代发（音源脚本跨域转发，逻辑与 `server.js` 一致） |
+| `/api/webdav` | Worker 边缘代发（网页版多端同步） |
+| `/api/sources` | 转取 Pages 上构建期生成的 `sources-index.json` |
+| `/api/health` | 边缘直接返回，用于探活 |
+| 其余路径 | 反代 GitHub Pages（`/`→`index.html`，无扩展名路径回退 SPA） |
 
-脚本会自动注入 `sharecode` 并透传 POST 代理请求；若将来重新发布后 sharecode 变化，
-只需改脚本顶部两个常量重新部署。国内访问 Cloudflare 速度尚可；若域名已在国内 CDN /
-自建服务器，用 Nginx `proxy_pass` 反代到上面的在线地址同样可行。
+**部署 / 更新 Worker**（仅需一次，之后跟着仓库走）：
+
+1. Cloudflare 控制台 → Workers & Pages → 打开现有 Worker
+2. 编辑代码 → 粘贴 `cloudflare-worker.js` 全文 → Deploy
+3. Worker → Settings → Triggers → Custom Domains → 绑定 `carmusic.chrishub.top`
+4. 可选变量：`PAGES_ORIGIN`（默认 `https://chrisaihub.github.io`）、
+   `PAGES_BASE`（默认 `/car-lx-music`）——换仓库名或账号只改变量，不用改代码
+
+`sync-web.sh` 与 WorkBuddy 发布目录（`car-lx-music-web/`）已不在主流程内，
+仅作为应急备用链路保留。
 
 ### 方式 0：直接安装 APK 到车机（推荐，完全独立运行）
 
@@ -245,11 +257,11 @@ car-lx-music/
 ├── package.json
 ├── test-e2e.js           # Web 模式端到端自测（node test-e2e.js）
 ├── test-apk-path.js      # 模拟 APK 原生桥路径的自测（需先启动 server.js）
-├── sync-web.sh           # 同步前端到网页发布目录（更新网页版第一步）
-├── cloudflare-worker.js  # 自有域名反向代理（Cloudflare Workers）
-├── ../car-lx-music-web/  # 网页版发布目录（精简，1.4MB，由 sync-web.sh 生成）
+├── sync-web.sh           # 旧流程：同步到 WorkBuddy 发布目录（已被 Pages 取代，仅备用）
+├── cloudflare-worker.js  # 自有域名网关：静态反代 GitHub Pages + 边缘实现 /api
+├── gen-sources-bundle.js # 把 public/sources 打包成 sources-bundle.js（APK/网页共用）
 ├── LICENSE               # MIT
-├── .github/workflows/    # CI：自动构建 APK 并发布 Release
+├── .github/workflows/    # CI：build.yml 构建 APK 发 Release；pages.yml 部署网页版
 └── public/
     ├── index.html       # 车机大屏界面
     ├── style.css        # 车规级主题（夜间/白天/自动三主题）

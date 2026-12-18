@@ -63,7 +63,7 @@ jobs:
             更新方式（无需 U 盘）：
             1. 车机内已有 1.x 的，可在车机浏览器直接打开本页下载 `CarLXMusic-android.apk` 安装覆盖；
             2. 2.0 之后：进入「设置 - 关于与更新 - 检查更新」，应用会自动下载新版本并拉起系统安装；
-            3. 网页版 https://carmusic.chrishub.top/ 与 APK 共用 `public/` 代码，改完 `./sync-web.sh` 后车机刷新即生效，不涉及重新打包。
+            3. 网页版 https://carmusic.chrishub.top/ 与 APK 共用 `public/` 代码，push 到 main 后由 GitHub Pages 自动部署，车机刷新即生效，无需重新打包。
 
             历史版本：v1.0.0 / v1.1.0 的 tag 与 Release 均保留。
           files: CarLXMusic-android.apk

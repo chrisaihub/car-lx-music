@@ -1,52 +1,306 @@
 /**
- * 车载音乐 · 自有域名反向代理（Cloudflare Worker）
+ * 车载音乐 · 自有域名网关（Cloudflare Worker）— v2 静态站改 GitHub Pages
  *
- * 用途：把你的自定义域名（如 music.example.com）指向网页版分享链接，
- *      车机只需访问干净的自定义域名，无需记住带 sharecode 的长链接。
+ * 结构：
+ *   车机浏览器 → https://carmusic.chrishub.top （本 Worker）
+ *        ├─ /api/*        边缘自行实现（proxy / webdav / sources / health）
+ *        └─ 其余静态资源   反代到 GitHub Pages（chrisaihub/car-lx-music）
  *
- * 部署步骤：
- *   1) 域名 NS 接入 Cloudflare（免费），或在该域名下创建此 Worker 路由。
- *   2) Cloudflare 控制台 → Workers & Pages → Create Worker → 粘贴本文件全部内容 → Deploy。
- *   3) Worker → Settings → Triggers → Custom Domains → 添加 music.example.com。
- *   4) 车机浏览器收藏 https://music.example.com 即可。
+ * 好处：以后只要 push 到 GitHub，Pages 自动重新部署，车机刷新即是新版，
+ *      不再需要本地跑 sync-web.sh 再让 WorkBuddy 重新发布目录。
  *
- * 注意：若将来重新发布后 sharecode 变化，只需改下面两个常量重新部署 Worker。
- *       正常情况下同一目录覆盖发布会保留原链接与 sharecode。
+ * 部署（二选一）：
+ *   A. 控制台：Workers & Pages → 打开现有 Worker → 编辑代码 → 粘贴本文件全文 → Deploy。
+ *   B. Wrangler：npx wrangler deploy cloudflare-worker.js --name <你的worker名>
+ *
+ * 可选环境变量（Worker → Settings → Variables）：
+ *   PAGES_ORIGIN  默认 https://chrisaihub.github.io
+ *   PAGES_BASE    默认 /car-lx-music （仓库名即站点子路径）
+ * 换仓库名/换账号时只改变量，不用改代码。
  */
 
-const ORIGIN = 'https://car-lx-music.app.workbuddy.host';
-const SHARECODE = 'R24HXIUL2U';
+const DEFAULT_PAGES_ORIGIN = 'https://chrisaihub.github.io';
+const DEFAULT_PAGES_BASE = '/car-lx-music';
+
+// 单次代理响应体上限（JSON 接口够用；超出直接报错，避免边缘 CPU 超时）
+const MAX_PROXY_BODY = 12 * 1024 * 1024;
+// 代理超时（毫秒）
+const PROXY_TIMEOUT = 20000;
+// 静态资源缓存分片粒度：10 分钟换一次 URL key，保证 push 后最迟 10 分钟内全量刷新
+const CACHE_SLICE_MS = 10 * 60 * 1000;
+
+const DEFAULT_UA = 'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+
+// 不应转发给上游的头
+const DROP_HEADERS = new Set([
+  'host', 'content-length', 'accept-encoding', 'connection', 'transfer-encoding', 'keep-alive',
+  'cf-connecting-ip', 'cf-ipcountry', 'cf-ray', 'cf-visitor', 'cf-worker', 'cf-ew-via',
+  'x-forwarded-for', 'x-forwarded-proto', 'x-real-ip', 'cdn-loop',
+]);
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
+    const path = url.pathname;
 
-    // 目标地址：保留路径与查询参数，并注入 sharecode 完成鉴权
-    const target = new URL(url.pathname + url.search, ORIGIN);
-    target.searchParams.set('sharecode', SHARECODE);
-
-    // 用原始 request 重建请求：method / headers / body（含 POST 代理）自动透传
-    const upstream = new Request(target.toString(), request);
-
-    let resp;
-    try {
-      resp = await fetch(upstream, { redirect: 'manual' });
-    } catch (e) {
-      return new Response('上游连接失败：' + (e && e.message ? e.message : e), { status: 502 });
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'access-control-allow-origin': url.origin,
+          'access-control-allow-methods': 'GET,POST,PUT,DELETE,PROPFIND,MKCOL,OPTIONS',
+          'access-control-allow-headers': '*',
+          'access-control-max-age': '86400',
+        },
+      });
     }
 
-    const respHeaders = new Headers(resp.headers);
-    // 平台下发的 Cookie 绑定在 .app.workbuddy.host，自定义域名下无效；
-    // 去掉 Domain 属性后浏览器会把它绑定到当前自定义域名，保持会话。
-    const setCookie = respHeaders.get('set-cookie');
-    if (setCookie) {
-      respHeaders.set('set-cookie', setCookie.replace(/;\s*Domain=[^;]+/gi, ''));
+    if (path === '/api/health') {
+      return json({ ok: true, name: 'car-lx-music', mode: 'pages', time: Date.now() });
     }
 
-    return new Response(resp.body, {
-      status: resp.status,
-      statusText: resp.statusText,
-      headers: respHeaders,
-    });
+    // 音源清单：Pages 构建时生成 sources-index.json，这里转一手
+    if (path === '/api/sources') {
+      const target = new URL(pagesBase(env) + '/sources-index.json', pagesOrigin(env));
+      target.searchParams.set('_w', cacheSlice());
+      try {
+        const resp = await fetch(target.toString(), { cf: { cacheTtl: 0 } });
+        const text = await resp.text();
+        return new Response(text, {
+          status: resp.status,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      } catch (e) {
+        return json({ files: [], error: 'index fetch failed: ' + msg(e) }, 200);
+      }
+    }
+
+    if (path === '/api/proxy') {
+      if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+      return handleProxy(request, false);
+    }
+
+    if (path === '/api/webdav') {
+      if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+      return handleProxy(request, true);
+    }
+
+    return serveStatic(request, url, env);
   },
 };
+
+// ---------- 静态资源：反代 GitHub Pages ----------
+async function serveStatic(request, url, env) {
+  const base = pagesBase(env);
+  const origin = pagesOrigin(env);
+
+  let path = url.pathname;
+  if (path === '/') path = '/index.html';
+
+  const buildTarget = (p) => {
+    const t = new URL(base + p, origin);
+    // 保留原始 query（前端有 ?theme= / ?t= 之类），并附加缓存分片键
+    url.searchParams.forEach((v, k) => t.searchParams.set(k, v));
+    t.searchParams.set('_w', cacheSlice());
+    return t.toString();
+  };
+
+  const init = {
+    method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+    headers: forwardStaticHeaders(request.headers),
+    redirect: 'follow',
+  };
+
+  let resp;
+  try {
+    resp = await fetch(buildTarget(path), Object.assign({ cf: { cacheTtl: 0 } }, init));
+  } catch (e) {
+    return new Response('静态站连接失败：' + msg(e), { status: 502, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  }
+
+  // 带扩展名的资源 404 直接返回；无扩展名视为前端路由，回退 index.html
+  if (resp.status === 404 && !/\.[a-z0-9]+$/i.test(path)) {
+    try {
+      resp = await fetch(buildTarget('/index.html'), Object.assign({ cf: { cacheTtl: 0 } }, init));
+    } catch (e) {
+      return new Response('静态站连接失败：' + msg(e), { status: 502 });
+    }
+  }
+
+  const headers = new Headers(resp.headers);
+  headers.delete('content-security-policy');
+  headers.delete('content-security-policy-report-only');
+  headers.delete('x-frame-options');
+
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.html') || path === '/index.html') {
+    headers.set('cache-control', 'public, max-age=0, must-revalidate');
+  } else if (lower.endsWith('app-update.json')) {
+    headers.set('cache-control', 'no-store');
+  } else {
+    headers.set('cache-control', 'public, max-age=600');
+  }
+
+  return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
+}
+
+function forwardStaticHeaders(src) {
+  const out = new Headers();
+  const keep = ['accept', 'accept-language', 'if-none-match', 'if-modified-since', 'range', 'user-agent'];
+  for (const k of keep) {
+    const v = src.get(k);
+    if (v) out.set(k, v);
+  }
+  if (!out.get('user-agent')) out.set('user-agent', DEFAULT_UA);
+  return out;
+}
+
+// ---------- /api/proxy 与 /api/webdav ----------
+async function handleProxy(request, isWebdav) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch (e) {
+    return json({ ok: false, error: 'bad json body' }, 400);
+  }
+  if (!payload || !payload.url) return json({ ok: false, error: 'missing url' }, 400);
+
+  const headers = isWebdav
+    ? (payload.auth ? { Authorization: payload.auth } : {})
+    : (payload.headers || {});
+
+  const result = await proxyRequest(payload.url, {
+    method: payload.method || 'GET',
+    headers,
+    body: payload.body,
+    timeout: payload.timeout,
+  });
+
+  // /api/webdav 保持与 Node 版一致的扁平结构
+  if (isWebdav) {
+    return json({ ok: result.ok, status: result.statusCode, body: result.body, error: result.error }, result.ok ? 200 : 502);
+  }
+  return json(result, result.ok ? 200 : 502);
+}
+
+async function proxyRequest(targetUrl, opts) {
+  const MAX_REDIRECT = 6;
+  let currentUrl = targetUrl;
+  let method = String(opts.method || 'GET').toUpperCase();
+  let body = opts.body;
+  const headers = cleanUpstreamHeaders(opts.headers);
+
+  for (let i = 0; i <= MAX_REDIRECT; i++) {
+    let u;
+    try {
+      u = new URL(currentUrl);
+    } catch (e) {
+      return { ok: false, error: 'invalid url: ' + msg(e) };
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return { ok: false, error: 'only http/https allowed' };
+    }
+
+    const init = { method, headers: Object.assign({}, headers), redirect: 'manual' };
+    if (method !== 'GET' && method !== 'HEAD' && body != null && body !== '') init.body = body;
+
+    let resp;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), opts.timeout || PROXY_TIMEOUT);
+    try {
+      resp = await fetch(u.toString(), Object.assign(init, { signal: ctrl.signal }));
+    } catch (e) {
+      clearTimeout(timer);
+      return { ok: false, error: 'fetch failed: ' + msg(e) };
+    }
+    clearTimeout(timer);
+
+    const code = resp.status;
+    if ([301, 302, 303, 307, 308].includes(code)) {
+      const loc = resp.headers.get('location');
+      if (!loc) return { ok: false, error: 'redirect without location' };
+      let next;
+      try {
+        next = new URL(loc, currentUrl).toString();
+      } catch (e) {
+        return { ok: false, error: 'bad redirect location' };
+      }
+      currentUrl = next;
+      if (code === 303) {
+        method = 'GET';
+        body = null;
+      }
+      // 跨域跳转时丢弃凭据头
+      delete headers.authorization;
+      delete headers.Authorization;
+      continue;
+    }
+
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength > MAX_PROXY_BODY) {
+      return { ok: false, error: 'response too large (' + buf.byteLength + ' bytes)' };
+    }
+
+    const respHeaders = {};
+    resp.headers.forEach((v, k) => {
+      respHeaders[k] = v;
+    });
+
+    return {
+      ok: true,
+      statusCode: code,
+      statusMessage: resp.statusText || '',
+      headers: respHeaders,
+      contentType: resp.headers.get('content-type') || '',
+      body: new TextDecoder('utf-8', { fatal: false }).decode(buf),
+    };
+  }
+
+  return { ok: false, error: 'too many redirects' };
+}
+
+function cleanUpstreamHeaders(src) {
+  const out = {};
+  if (src && typeof src === 'object') {
+    for (const k of Object.keys(src)) {
+      if (src[k] == null) continue;
+      if (DROP_HEADERS.has(k.toLowerCase())) continue;
+      out[k] = String(src[k]);
+    }
+  }
+  if (!out.accept && !out.Accept) out.accept = '*/*';
+  if (!out['user-agent'] && !out['User-Agent']) out['user-agent'] = DEFAULT_UA;
+  return out;
+}
+
+// ---------- 工具 ----------
+function json(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+function pagesOrigin(env) {
+  const v = env && env.PAGES_ORIGIN;
+  return (v && String(v).trim()) || DEFAULT_PAGES_ORIGIN;
+}
+
+function pagesBase(env) {
+  let v = (env && env.PAGES_BASE) || DEFAULT_PAGES_BASE;
+  v = String(v).trim();
+  if (!v.startsWith('/')) v = '/' + v;
+  if (v.endsWith('/')) v = v.slice(0, -1);
+  return v;
+}
+
+function cacheSlice() {
+  return String(Math.floor(Date.now() / CACHE_SLICE_MS));
+}
+
+function msg(e) {
+  return e && e.message ? e.message : String(e);
+}
