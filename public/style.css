@@ -297,7 +297,32 @@ select.city-select {
 .sun-info { font-size: 20px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .settings-value { font-size: 20px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .update-btn { width: 100%; min-height: 64px; margin-top: 14px; font-size: 22px; }
-.diag-result { white-space: pre-line; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.diag-result {
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.diag-btns { display: flex; gap: 12px; flex-wrap: wrap; }
+
+.diag-log {
+  margin: 8px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 12px 16px;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
 
 .sync-input {
   min-height: 60px;

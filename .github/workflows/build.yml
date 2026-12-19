@@ -40,6 +40,11 @@ jobs:
 
       - name: Build APK
         run: bash build-apk.sh
+        env:
+          # 固定签名密钥库（Base64 的 PKCS12），必须配在仓库 Secrets 里。
+          # 不配置会直接构建失败——这是有意为之，避免又签出一个证书不同的 APK 把在线更新打断。
+          CARLX_KEYSTORE_B64: ${{ secrets.CARLX_KEYSTORE_B64 }}
+          CARLX_KEYSTORE_PASS: ${{ secrets.CARLX_KEYSTORE_PASS }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -53,17 +58,24 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: 车载音乐 v2.0.0
+          tag_name: v2.0.1
+          name: 车载音乐 v2.0.1
           body: |
-            车载洛雪音乐 2.0 APK（Android 5.0+，横屏车机）。
+            车载洛雪音乐 2.0.1 APK（Android 5.0+，横屏车机）。
 
-            本版新增：搜索历史、网易云风格横屏歌词播放页、列表加歌修复、应用内在线检查更新。
+            本版重点：修复车机内「连上网却搜不到歌、网络自检一直卡在检测中」的问题。
 
-            更新方式（无需 U 盘）：
-            1. 车机内已有 1.x 的，可在车机浏览器直接打开本页下载 `CarLXMusic-android.apk` 安装覆盖；
-            2. 2.0 之后：进入「设置 - 关于与更新 - 检查更新」，应用会自动下载新版本并拉起系统安装；
-            3. 网页版 https://carmusic.chrishub.top/ 与 APK 共用 `public/` 代码，push 到 main 后由 GitHub Pages 自动部署，车机刷新即生效，无需重新打包。
+            修复内容：
+            1. 原生桥 HTTP 回调加固：JS 侧加超时兜底，原生侧改为 catch Throwable 且异常必回调，杜绝 Promise 永久挂起；
+            2. 网络自检升级为分层诊断：系统信息 → 原生底层探测（DNS / TCP / TLS 分段计时）→ 应用层 HTTP 实测 → 结论建议；
+            3. 新增实时调用日志（设置 - 网络自检 - 查看日志），可复制 / 导出报告，报错会带上异常类型（如 SSLHandshakeException / UnknownHostException）；
+            4. 版本号 2.0.1（versionCode 201）。
 
-            历史版本：v1.0.0 / v1.1.0 的 tag 与 Release 均保留。
+            ⚠️ 重要：本版起改用固定签名密钥。
+            2.0.0 及更早版本的证书每次构建都不同，因此本次安装需要先卸载旧版再装本版（卸载会清空本地歌单，「设置 - 导出歌单」可先备份）。
+            从 2.0.1 往后签名固定，之后即可在应用内「设置 - 关于与更新 - 检查更新」持续在线升级，不再需要卸载。
+
+            网页版 https://carmusic.chrishub.top/ 与 APK 共用 public/ 代码，push 到 main 后由 GitHub Pages 自动部署。
+
+            历史版本：v1.0.0 / v1.1.0 / v2.0.0 的 tag 与 Release 均保留。
           files: CarLXMusic-android.apk

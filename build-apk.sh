@@ -57,22 +57,46 @@ zip -q -j "$BUILD/app-unsigned.apk" "$BUILD/classes.dex"
 echo "==> [6/7] zipalign"
 "$BT/zipalign" -f 4 "$BUILD/app-unsigned.apk" "$BUILD/app-aligned.apk"
 
-echo "==> [7/7] 生成签名并签署 APK"
-if [ ! -f "$BUILD/debug.keystore" ]; then
-  keytool -genkeypair -keystore "$BUILD/debug.keystore" \
-    -storepass android -keypass android -alias carlx \
-    -dname "CN=CarLXMusic,O=Car,C=CN" \
-    -keyalg RSA -keysize 2048 -validity 10000
+echo "==> [7/7] 恢复固定签名并签署 APK"
+# 固定签名来源（按优先级）：
+#   1) 环境变量 CARLX_KEYSTORE_B64 —— CI 从 GitHub Secrets 注入（Base64 的 PKCS12）
+#   2) 本地文件 android/signing/carlx-release.p12 —— 本地构建用，已在 .gitignore 中排除
+# 两者都取不到时直接失败：绝不现场生成新密钥。
+# 原因：每次生成新密钥会导致证书 SHA256 变化，Android 不允许签名变更的 APK 覆盖安装，
+#       车机在线更新会直接失败（v1.0.0 / v1.1.0 / v2.0.0 就是这么踩的坑）。
+KEY_ALIAS="${CARLX_KEY_ALIAS:-carlx}"
+KEY_PASS="${CARLX_KEYSTORE_PASS:-CarLX2026SignKey}"
+KEYSTORE="$BUILD/carlx-release.p12"
+
+if [ -n "$CARLX_KEYSTORE_B64" ]; then
+  echo "    签名来源：环境变量 CARLX_KEYSTORE_B64"
+  if ! printf '%s' "$CARLX_KEYSTORE_B64" | base64 -d > "$KEYSTORE" 2>/dev/null; then
+    printf '%s' "$CARLX_KEYSTORE_B64" | base64 -D > "$KEYSTORE"
+  fi
+elif [ -f "$ROOT/android/signing/carlx-release.p12" ]; then
+  echo "    签名来源：android/signing/carlx-release.p12"
+  cp "$ROOT/android/signing/carlx-release.p12" "$KEYSTORE"
+else
+  echo "❌ 找不到固定签名密钥库，已中止构建。"
+  echo "   请在仓库 Secrets 配置 CARLX_KEYSTORE_B64，"
+  echo "   或把 carlx-release.p12 放到 android/signing/ 目录。"
+  exit 1
 fi
+
 "$BT/apksigner" sign \
-  --ks "$BUILD/debug.keystore" \
-  --ks-pass pass:android \
-  --key-pass pass:android \
-  --ks-key-alias carlx \
+  --ks "$KEYSTORE" \
+  --ks-type PKCS12 \
+  --ks-pass "pass:$KEY_PASS" \
+  --key-pass "pass:$KEY_PASS" \
+  --ks-key-alias "$KEY_ALIAS" \
   --out "$OUT_APK" \
   "$BUILD/app-aligned.apk"
 
 "$BT/apksigner" verify --print-certs "$OUT_APK" | head -4
+# 固定签名的证书指纹，用于核对不同版本是否同一证书（本行各版本必须完全一致）
+echo "    签名证书 SHA-256（应与历史版本一致）:"
+"$BT/apksigner" verify --print-certs "$OUT_APK" | grep -i "SHA-256" | head -1
+rm -f "$KEYSTORE"
 echo ""
 echo "✅ 构建完成: $OUT_APK"
 ls -lh "$OUT_APK"

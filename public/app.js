@@ -14,8 +14,8 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.0';
-const APP_UA = 'CarLXMusic/2.0';
+const APP_VERSION = '2.0.1';
+const APP_UA = 'CarLXMusic/2.0.1';
 // 更新清单：Web 版与 index.html 同目录（public/app-update.json）
 const UPDATE_MANIFEST = 'app-update.json';
 // APK（file:// 环境）无法读取同级清单，走统一的代理通道拉取远端清单（免费公开仓库，零付费）
@@ -24,10 +24,10 @@ const UPDATE_MANIFEST_REMOTE = 'https://raw.githubusercontent.com/chrisaihub/car
 const UPDATE_MANIFEST_SOURCES = ['https://carmusic.chrishub.top/app-update.json', UPDATE_MANIFEST_REMOTE];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
-  version: '2.0.0',
-  versionCode: 200,
+  version: '2.0.1',
+  versionCode: 201,
   apkUrl: 'https://github.com/chrisaihub/car-lx-music/releases/latest/download/CarLXMusic-android.apk',
-  changelog: 'v2.0.0：新增搜索历史、网易云风格歌词播放页、修复列表添加歌曲、支持在线更新。',
+  changelog: 'v2.0.1：修复 APK 联网/搜索卡死（原生桥超时兜底、异常必回调、TLS 兼容），新增诊断日志与网络自检增强。',
 };
 
 const SEARCH_HISTORY_MAX = 20;
@@ -622,7 +622,14 @@ async function doSearch() {
       })
   );
 
-  const settled = await Promise.all(tasks);
+  // v2.0.1：整体保底超时。个别音源脚本自身卡住不返回时，不能让整个搜索无限期停在「正在搜索…」
+  let timedOut = false;
+  const settled = await Promise.race([
+    Promise.all(tasks),
+    new Promise((resolve) => {
+      setTimeout(() => { timedOut = true; resolve(tasks.map(() => [])); }, 25000);
+    }),
+  ]);
   const all = [];
   settled.forEach((arr) => all.push(...arr));
 
@@ -637,7 +644,8 @@ async function doSearch() {
 
   if (results.length === 0) {
     const hint = errors.slice(0, 2).join('；');
-    container.innerHTML = '<div class="loading">未找到相关歌曲'
+    container.innerHTML = '<div class="loading">'
+      + (timedOut ? '搜索超时（25s 内音源无响应）' : '未找到相关歌曲')
       + (hint ? '（' + escapeHtml(hint) + '）' : '')
       + '。若一直失败，请到「设置 → 网络自检」检查联网或代理</div>';
     renderSearchHistory(true); // 无结果时展示历史，方便换个词再搜
@@ -1152,23 +1160,197 @@ function exportPlaylist(id) {
   }
 }
 
+/* =====================================================================
+ * v2.0.1 诊断模块：车机上出问题时，让应用自己说清楚「断在哪一层」
+ *   - 所有原生桥调用 / HTTP 请求都留痕（内存环形缓冲，最多 DIAG_MAX 条）
+ *   - 设置页可实时查看、复制、导出 TXT
+ * ===================================================================== */
+const DIAG_MAX = 300;
+const diagBuf = [];
+function diagTs() {
+  const d = new Date();
+  const p = (n, w) => String(n).padStart(w || 2, '0');
+  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3);
+}
+function diagLog(tag, msg) {
+  const line = diagTs() + ' [' + tag + '] ' + msg;
+  diagBuf.push(line);
+  if (diagBuf.length > DIAG_MAX) diagBuf.shift();
+  try { console.log(line); } catch (e) {}
+  const box = $('#diag-log');
+  if (box) {
+    box.textContent = diagBuf.slice(-80).join('\n');
+    box.scrollTop = box.scrollHeight;
+  }
+  return line;
+}
+function diagBridgeCaps() {
+  const nb = window.NativeBridge;
+  if (!nb) return '无（Web 模式）';
+  const keys = [];
+  for (const k in nb) {
+    try { if (typeof nb[k] === 'function') keys.push(k); } catch (e) {}
+  }
+  return '有 [' + keys.join(', ') + ']';
+}
+function diagProxyText() {
+  let proxy = 'Web 模式（服务器代理）';
+  if (window.NativeBridge && window.NativeBridge.getProxy) {
+    try {
+      const p = JSON.parse(window.NativeBridge.getProxy());
+      proxy = p.on ? (p.host + ':' + p.port) : '未启用';
+    } catch (e) { proxy = '读取失败'; }
+  }
+  return proxy + (netState.on ? ' / 界面勾选: 开' : ' / 界面勾选: 关');
+}
+function diagEnv() {
+  const L = [];
+  L.push('时间: ' + new Date().toString());
+  L.push('版本: v' + APP_VERSION + ' (UA=' + APP_UA + ')');
+  L.push('运行环境: ' + (window.NativeBridge ? 'APK 原生壳' : 'Web 浏览器'));
+  L.push('原生桥: ' + diagBridgeCaps());
+  L.push('UA(实际): ' + navigator.userAgent);
+  L.push('在线: ' + (navigator.onLine ? '是' : '否')
+    + ' / 屏幕: ' + window.innerWidth + 'x' + window.innerHeight + ' @' + (window.devicePixelRatio || 1));
+  L.push('页面: ' + location.href);
+  if (window.NativeBridge && window.NativeBridge.diagInfo) {
+    try { L.push('系统: ' + window.NativeBridge.diagInfo()); } catch (e) { L.push('系统: 读取失败 ' + (e.message || e)); }
+  }
+  L.push('代理: ' + diagProxyText());
+  return L;
+}
+function diagReport() {
+  const L = ['===== CarLXMusic 诊断报告 ====='];
+  diagEnv().forEach((x) => L.push(x));
+  L.push('===== 调用日志（' + diagBuf.length + ' 条）=====');
+  diagBuf.forEach((x) => L.push(x));
+  return L.join('\n');
+}
+function diagSave() {
+  const text = diagReport();
+  const name = 'carlx-diag-' + Date.now() + '.txt';
+  if (window.NativeBridge && window.NativeBridge.saveFile) {
+    try { window.NativeBridge.saveFile(name, text); toast('诊断报告已保存：' + name); }
+    catch (e) { toast('保存失败：' + (e.message || e)); }
+  } else {
+    try {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast('诊断报告已下载：' + name);
+    } catch (e) { toast('导出失败：' + (e.message || e)); }
+  }
+}
+function diagCopy() {
+  const text = diagReport();
+  const fallback = () => {
+    // file:// 下 navigator.clipboard 常不可用，退化为把报告显示在页面上供长按选择
+    const el = $('#net-diag-result');
+    if (el) {
+      el.textContent = text;
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (e) {}
+    }
+    toast('已显示在页面，可长按全选复制');
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => toast('诊断报告已复制'), fallback);
+  } else {
+    fallback();
+  }
+}
+
 // ---------- 统一 HTTP 通道：APK 走原生桥（可走 Clash 代理），Web 走 server.js 代理 ----------
 let httpSeq = 0;
 function bridgeHttp(method, url, headers, body, timeout) {
+  const to = Number(timeout) || 15000;
   return new Promise((resolve, reject) => {
     const cbId = 'http' + (++httpSeq) + '_' + Math.random().toString(36).slice(2, 6);
     const cbs = (window.__lxHttpCallbacks = window.__lxHttpCallbacks || {});
-    cbs[cbId] = (d) => { delete cbs[cbId]; d ? resolve(d) : reject(new Error('空响应')); };
+    const t0 = Date.now();
+    let settled = false;
+    let timer = null;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      delete cbs[cbId];
+      fn(arg);
+    };
+    // 兜底：原生层即使永不回调，上层也必须拿到结果，避免「检测中」永久卡死
+    timer = setTimeout(() => {
+      diagLog('HTTP', '超时兜底：' + (to + 3000) + 'ms 未回调 ' + method + ' ' + url);
+      finish(reject, new Error('原生桥超时无响应（' + to + 'ms 未回调）'));
+    }, to + 3000);
+    cbs[cbId] = (d) => {
+      const ms = Date.now() - t0;
+      if (!d) { diagLog('HTTP', '空回调 ' + method + ' ' + url); finish(reject, new Error('空响应')); return; }
+      diagLog('HTTP', method + ' ' + url + ' → HTTP ' + (d.statusCode || 0) + ' / ' + ms + 'ms'
+        + (d.error ? ' / err=' + d.error : ''));
+      finish(resolve, d);
+    };
+    diagLog('HTTP', '发起 ' + method + ' ' + url);
     try {
       window.NativeBridge.httpRequest(method, url, JSON.stringify(headers || {}),
-        body || '', String(timeout || 15000), cbId);
-    } catch (e) { delete cbs[cbId]; reject(e); }
+        body || '', String(to), cbId);
+    } catch (e) {
+      diagLog('HTTP', '调用原生桥抛错 ' + (e.message || e));
+      finish(reject, e);
+    }
   });
+}
+/**
+ * 原生底层探测（DNS / TCP / TLS 分段计时）。Android 侧为异步回调，这里包成 Promise。
+ * 返回值：{ ok, ip, dnsMs, tcpMs, tlsMs, protocol, error }
+ */
+function nativeProbe(host) {
+  return new Promise((resolve) => {
+    const cbId = 'probe' + (++httpSeq) + '_' + Math.random().toString(36).slice(2, 6);
+    const cbs = (window.__lxHttpCallbacks = window.__lxHttpCallbacks || {});
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true; delete cbs[cbId];
+      resolve({ ok: false, error: '探测超时（9s 无回调）' });
+    }, 9000);
+    cbs[cbId] = (d) => {
+      if (done) return;
+      done = true; clearTimeout(timer); delete cbs[cbId];
+      resolve(d || { ok: false, error: '空响应' });
+    };
+    try {
+      window.NativeBridge.probe(host, cbId);
+    } catch (e) {
+      done = true; clearTimeout(timer); delete cbs[cbId];
+      resolve({ ok: false, error: '调用抛错 ' + (e.message || e) });
+    }
+  });
+}
+function fmtProbe(host, r) {
+  if (!r) return host + ' → 无结果';
+  if (!r.ok) {
+    const parts = [];
+    if (r.dnsMs != null) parts.push('DNS ' + r.dnsMs + 'ms');
+    if (r.tcpMs != null) parts.push('TCP ' + r.tcpMs + 'ms');
+    parts.push('失败: ' + (r.error || '未知'));
+    return host + ' → ' + parts.join(' / ');
+  }
+  return host + ' → ' + r.ip + ' / DNS ' + r.dnsMs + 'ms / TCP ' + r.tcpMs + 'ms / TLS '
+    + r.tlsMs + 'ms (' + r.protocol + ')';
 }
 async function httpJson(method, url, headers, body, timeout) {
   if (window.NativeBridge && window.NativeBridge.httpRequest) {
     return bridgeHttp(method, url, headers || {}, body || '', timeout);
   }
+  diagLog('HTTP', '发起(Web代理) ' + method + ' ' + url);
   const r = await fetch('/api/proxy', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url, method, headers: headers || {}, body: body || '', timeout: timeout || 15000 }),
@@ -1203,33 +1385,72 @@ function applyProxy() {
 async function netDiag() {
   const el = $('#net-diag-result');
   if (!el) return;
+  const lines = [];
+  const show = () => { el.textContent = lines.join('\n'); };
+  el.textContent = '检测中…';
+  diagLog('DIAG', '开始网络自检');
+
+  lines.push('── 环境信息 ──');
+  diagEnv().forEach((x) => lines.push(x));
+  show();
+
+  // 1) 原生底层探测：DNS / TCP / TLS 分段计时，用来判断到底断在哪一步
+  lines.push('', '── 底层探测（原生）──');
+  show();
+  if (window.NativeBridge && window.NativeBridge.probe) {
+    for (const host of ['www.baidu.com', 'carmusic.chrishub.top', 'api.github.com']) {
+      const t0 = Date.now();
+      const r = await nativeProbe(host);
+      const line = fmtProbe(host, r) + '  [' + (Date.now() - t0) + 'ms]';
+      lines.push(line);
+      diagLog('PROBE', line);
+      show();
+    }
+  } else {
+    lines.push('当前环境没有原生 probe 接口（Web 模式属正常）');
+    show();
+  }
+
+  // 2) 应用层 HTTP：走应用正式请求通道，反映真实业务链路
+  lines.push('', '── HTTP 请求（应用通道）──');
+  show();
   const targets = [
     ['国内网络', 'https://www.baidu.com'],
+    ['自有域名', 'https://carmusic.chrishub.top/app-update.json'],
     ['Gitee 同步', 'https://gitee.com/api/v5/gists'],
     ['GitHub（需代理）', 'https://api.github.com'],
   ];
-  const lines = ['检测中…'];
-  el.textContent = lines.join('\n');
+  const failed = [];
   for (const it of targets) {
     const t0 = Date.now();
     try {
       const d = await httpJson('GET', it[1], {}, '', 8000);
       // 401/403 说明服务器已连通，只是未认证，网络本身没问题
-      const reachable = d.statusCode > 0;
-      lines.push(it[0] + ': ' + (reachable ? '连通' : '不通') + ' HTTP ' + d.statusCode
-        + ' (' + (Date.now() - t0) + 'ms)' + (reachable ? '' : ' ' + (d.error || '')));
-    } catch (e) { lines.push(it[0] + ': 不通 ' + (e.message || e)); }
-    el.textContent = lines.join('\n');
+      const reachable = !!(d && d.statusCode > 0);
+      lines.push(it[0] + ': ' + (reachable ? '连通' : '不通') + ' HTTP ' + (d ? d.statusCode : 0)
+        + ' (' + (Date.now() - t0) + 'ms)' + (reachable ? '' : ' ' + ((d && d.error) || '')));
+      if (!reachable) failed.push(it[0]);
+    } catch (e) {
+      lines.push(it[0] + ': 不通 ' + (e.message || e) + ' (' + (Date.now() - t0) + 'ms)');
+      failed.push(it[0]);
+    }
+    show();
   }
-  let proxy = 'Web 模式（服务器代理）';
-  if (window.NativeBridge && window.NativeBridge.getProxy) {
-    try {
-      const p = JSON.parse(window.NativeBridge.getProxy());
-      proxy = p.on ? (p.host + ':' + p.port) : '未启用';
-    } catch (e) {}
+
+  // 3) 结论与下一步提示
+  lines.push('', '── 结论 ──');
+  if (!window.NativeBridge) {
+    lines.push('Web 模式：请求经服务器代理转发，车机版请以 APK 环境为准。');
+  } else if (!window.NativeBridge.httpRequest) {
+    lines.push('严重：原生桥缺少 httpRequest，APK 内所有联网请求都会失败。');
   }
-  lines.push('当前代理: ' + proxy);
-  el.textContent = lines.join('\n');
+  lines.push('代理: ' + diagProxyText());
+  lines.push(failed.length
+    ? ('异常项: ' + failed.join('、') + '（网络层未打通，先在车机上确认蜂窝/WiFi 与代理）')
+    : '全部连通，网络层正常；若仍搜不到歌，问题在音源解析而非网络。');
+  lines.push('可点「复制报告」「导出报告」把上述内容发出来进一步定位。');
+  show();
+  diagLog('DIAG', '自检完成，异常项 ' + (failed.length ? failed.join('、') : '无'));
 }
 
 // ---------- 同步能力入口开关（仅 APK 可用，公网网页版不含任何凭据表单） ----------
@@ -2136,6 +2357,11 @@ function bindEvents() {
     netState.port = e.target.value.trim() || '7890'; saveNet(); applyProxy();
   });
   $('#btn-net-diag').addEventListener('click', () => { netDiag(); });
+  const btnDiagCopy = $('#btn-diag-copy');
+  if (btnDiagCopy) btnDiagCopy.addEventListener('click', () => { diagCopy(); });
+  const btnDiagSave = $('#btn-diag-save');
+  if (btnDiagSave) btnDiagSave.addEventListener('click', () => { diagSave(); });
+  diagLog('BOOT', 'v' + APP_VERSION + ' 启动 / 原生桥 ' + (window.NativeBridge ? '可用' : '无') + ' / 在线 ' + (navigator.onLine ? '是' : '否'));
 
   // 多端同步
   if (SYNC_ENABLED) {

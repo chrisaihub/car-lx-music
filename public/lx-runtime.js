@@ -99,16 +99,32 @@
       // 原生层返回与 Node /api/proxy 相同的包装 JSON，共用 handleData
       const cbId = 'lx' + (++cbSeq) + '_' + Math.random().toString(36).slice(2, 6);
       const cbs = (window.__lxHttpCallbacks = window.__lxHttpCallbacks || {});
+      // v2.0.1：必须自带超时兜底。老车机上原生 HttpURLConnection 可能卡死或回调丢失，
+      // 一旦回调不来，音源脚本的请求会永久挂起，搜索就永远停在「正在搜索…」。
+      let done = false;
+      let timer = null;
+      const timeoutMs = (Number(payload.timeout) > 0 ? Number(payload.timeout) : 15000) + 3000;
       const finish = (data) => {
+        if (done) return;
+        done = true;
         delete cbs[cbId];
-        handleData(data && typeof data === 'object' ? data : { ok: false, error: '空响应' });
+        if (timer) clearTimeout(timer);
+        handleData(data && typeof data === 'object' ? data : { ok: false, error: '空响应（原生未返回数据）' });
       };
       cbs[cbId] = finish;
+      timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        delete cbs[cbId];
+        callback(new Error('请求超时（' + Math.round(timeoutMs / 1000) + 's 无响应）：' + payload.url), null);
+      }, timeoutMs);
       try {
         window.NativeBridge.httpRequest(payload.method, payload.url,
           JSON.stringify(payload.headers), payload.body, String(payload.timeout), cbId);
       } catch (e) {
+        done = true;
         delete cbs[cbId];
+        if (timer) clearTimeout(timer);
         callback(e, null);
       }
     } else if (IS_APK) {

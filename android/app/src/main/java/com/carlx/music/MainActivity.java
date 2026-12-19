@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false); // 车机允许自动播放
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/2.0");
+        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/2.0.1");
         s.setGeolocationEnabled(true); // 自动主题需要定位
 
         // 兼容旧版前端：lx-local-proxy 的 GET 请求也翻译成包装 JSON
@@ -128,7 +128,13 @@ public class MainActivity extends Activity {
                                     final String body, final String timeout, final String cbId) {
                 new Thread(new Runnable() {
                     @Override public void run() {
-                        final String result = doHttpRequest(method, url, headers, body, timeout);
+                        // v2.0.1：任何异常（含 Error）都必须回一次 JS，否则前端会永久等待
+                        String result;
+                        try {
+                            result = doHttpRequest(method, url, headers, body, timeout);
+                        } catch (Throwable t) {
+                            result = errorJson(t);
+                        }
                         callJs(cbId, result);
                     }
                 }).start();
@@ -176,8 +182,49 @@ public class MainActivity extends Activity {
                             try { h = new JSONObject().put("Authorization", auth).toString(); }
                             catch (Exception ignore) {}
                         }
-                        final String result = doHttpRequest(method, url, h, body, "15000");
+                        String result;
+                        try {
+                            result = doHttpRequest(method, url, h, body, "15000");
+                        } catch (Throwable t) {
+                            result = errorJson(t);
+                        }
                         callJs(cbId, result);
+                    }
+                }).start();
+            }
+
+            /**
+             * v2.0.1 诊断：系统与运行环境信息（一次性字符串，前端直接打印）
+             */
+            @JavascriptInterface
+            public String diagInfo() {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("model", Build.MODEL);
+                    o.put("brand", Build.BRAND);
+                    o.put("android", Build.VERSION.RELEASE);
+                    o.put("sdk", Build.VERSION.SDK_INT);
+                    o.put("app", "2.0.1");
+                    o.put("proxyOn", proxyOn);
+                    o.put("proxy", proxyHost + ":" + proxyPort);
+                    o.put("time", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                            .format(new java.util.Date()));
+                    o.put("tz", java.util.TimeZone.getDefault().getID());
+                    return o.toString();
+                } catch (Throwable t) {
+                    return "{\"error\":\"" + t.getClass().getSimpleName() + "\"}";
+                }
+            }
+
+            /**
+             * v2.0.1 诊断：底层网络分段探测（DNS / TCP / TLS），异步回调，避免阻塞 JS 线程。
+             * 回调内容：{ ok, dnsMs, ip, tcpMs, tlsMs, protocol, error }
+             */
+            @JavascriptInterface
+            public void probe(final String host, final String cbId) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        callJs(cbId, probeHost(host));
                     }
                 }).start();
             }
@@ -248,13 +295,76 @@ public class MainActivity extends Activity {
         proxyPort = p.getInt(KEY_PROXY_PORT, 7890);
     }
 
+    /** v2.0.1：把任何 Throwable 包装成前端认识的 JSON，保证回调一定有内容 */
+    private String errorJson(Throwable t) {
+        JSONObject o = new JSONObject();
+        try {
+            String msg = t == null ? "unknown"
+                    : (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            if (msg.length() > 300) msg = msg.substring(0, 300);
+            o.put("ok", false);
+            o.put("statusCode", 0);
+            o.put("error", msg);
+        } catch (Exception ignore) {}
+        return o.toString();
+    }
+
+    /** v2.0.1：底层分段探测，DNS 解析 / TCP 443 / TLS 握手逐段计时，定位网络断点 */
+    private String probeHost(String host) {
+        JSONObject o = new JSONObject();
+        long t0All = System.currentTimeMillis();
+        java.net.Socket socket = null;
+        javax.net.ssl.SSLSocket ssl = null;
+        try {
+            if (host == null || host.length() == 0) {
+                o.put("ok", false);
+                o.put("error", "missing host");
+                return o.toString();
+            }
+            long t0 = System.currentTimeMillis();
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(host);
+            o.put("dnsMs", System.currentTimeMillis() - t0);
+            String ip = (addrs != null && addrs.length > 0) ? addrs[0].getHostAddress() : "";
+            o.put("ip", ip);
+
+            long t1 = System.currentTimeMillis();
+            socket = new java.net.Socket();
+            socket.connect(new InetSocketAddress(ip.length() > 0 ? ip : host, 443), 5000);
+            o.put("tcpMs", System.currentTimeMillis() - t1);
+
+            long t2 = System.currentTimeMillis();
+            ssl = (javax.net.ssl.SSLSocket) javax.net.ssl.SSLContext.getDefault()
+                    .getSocketFactory().createSocket(socket, host, 443, true);
+            ssl.startHandshake();
+            o.put("tlsMs", System.currentTimeMillis() - t2);
+            o.put("protocol", ssl.getSession().getProtocol());
+            o.put("ok", true);
+        } catch (Throwable e) {
+            try {
+                o.put("ok", false);
+                String msg = e.getMessage() == null ? "" : e.getMessage();
+                o.put("error", e.getClass().getSimpleName() + (msg.length() > 0 ? ": " + msg : ""));
+            } catch (Exception ignore) {}
+        } finally {
+            try { if (ssl != null) ssl.close(); } catch (Exception ignore) {}
+            try { if (socket != null) socket.close(); } catch (Exception ignore) {}
+            try { o.put("totalMs", System.currentTimeMillis() - t0All); } catch (Exception ignore) {}
+        }
+        return o.toString();
+    }
+
     private void callJs(final String cbId, final String json) {
         if (cbId == null || cbId.length() == 0) return;
+        final String safe = (json == null || json.length() == 0) ? "null" : json;
         final String js = "window.__lxHttpCallbacks && window.__lxHttpCallbacks['" + cbId
-                + "'] && window.__lxHttpCallbacks['" + cbId + "'](" + json + ")";
-        webView.post(new Runnable() {
-            @Override public void run() { webView.evaluateJavascript(js, null); }
-        });
+                + "'] && window.__lxHttpCallbacks['" + cbId + "'](" + safe + ")";
+        try {
+            webView.post(new Runnable() {
+                @Override public void run() {
+                    try { webView.evaluateJavascript(js, null); } catch (Throwable ignore) {}
+                }
+            });
+        } catch (Throwable ignore) {}
     }
 
     /** 统一 HTTP 请求：跟随重定向、解压、代理、超时，返回前端一致的包装 JSON 字符串 */
@@ -368,9 +478,12 @@ public class MainActivity extends Activity {
                 if (code >= 400) out.put("error", "HTTP " + code);
                 return out.toString();
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // v2.0.1：catch Throwable 并且带上异常类名
+            // （UnknownHostException=DNS、SSLHandshakeException=证书/TLS、SocketTimeout=超时，一眼能认出断点）
             try {
-                String msg = e.getMessage() == null ? "network error" : e.getMessage();
+                String raw = e.getMessage() == null ? "" : e.getMessage();
+                String msg = e.getClass().getSimpleName() + (raw.length() > 0 ? ": " + raw : "");
                 out.put("ok", false);
                 out.put("statusCode", 0);
                 out.put("error", msg.length() > 300 ? msg.substring(0, 300) : msg);
@@ -411,10 +524,11 @@ public class MainActivity extends Activity {
     private void saveExportFile(String filename, String content) {
         try {
             byte[] data = content.getBytes("UTF-8");
+            boolean isJson = filename != null && filename.toLowerCase(Locale.US).endsWith(".json");
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-                values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                values.put(MediaStore.Downloads.MIME_TYPE, isJson ? "application/json" : "text/plain");
                 values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
                 Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (uri != null) {
@@ -428,7 +542,7 @@ public class MainActivity extends Activity {
                 FileOutputStream fos = new FileOutputStream(f);
                 fos.write(data); fos.flush(); fos.close();
             }
-            toast("歌单已导出到「下载」目录：" + filename);
+            toast((isJson ? "歌单已导出到「下载」目录：" : "已保存到「下载」目录：") + filename);
         } catch (Exception e) {
             toast("导出失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
         }

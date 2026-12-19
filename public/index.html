@@ -124,9 +124,17 @@
               <div class="settings-row"><label>端口</label><input id="proxy-port" class="sync-input" placeholder="7890" inputmode="numeric" /></div>
               <div class="settings-row">
                 <label>网络自检</label>
-                <button id="btn-net-diag" class="ghost">开始检测</button>
+                <div class="diag-btns">
+                  <button id="btn-net-diag" class="ghost">开始检测</button>
+                  <button id="btn-diag-copy" class="ghost">复制报告</button>
+                  <button id="btn-diag-save" class="ghost">导出报告</button>
+                </div>
               </div>
               <div class="settings-desc diag-result" id="net-diag-result">未检测</div>
+              <div class="settings-row"><label>调用日志</label>
+                <span class="settings-desc">实时记录原生桥与 HTTP 调用（v2.0.1 诊断）</span>
+              </div>
+              <pre class="diag-log" id="diag-log">—</pre>
             </div>
 
             <div class="settings-group">

@@ -1,6 +1,6 @@
 {
-  "version": "2.0.0",
-  "versionCode": 200,
+  "version": "2.0.1",
+  "versionCode": 201,
   "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/latest/download/CarLXMusic-android.apk",
-  "changelog": "新增搜索历史（最近 20 条，可单条删除/一键清空）；全新网易云风格横屏歌词播放页（黑胶唱片旋转、逐行高亮歌词、点击跳转、可拖动进度条）；修复列表创建后加歌失败、列表标题与计数异常；新增设置-关于/更新，支持在线检查与下载安装新版本。"
+  "changelog": "v2.0.1：修复车机内「连上网却搜不到歌、网络自检卡在检测中」——原生桥 HTTP 回调加固（JS 超时兜底 + catch Throwable 必回调）、网络自检升级为分层诊断（系统信息 / DNS-TCP-TLS 分段探测 / 应用层实测）、新增实时调用日志与报告导出。本版起证书固定，需卸载一次旧版后安装。"
 }
