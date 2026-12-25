@@ -32,6 +32,9 @@
   };
 
   const scripts = [];           // 已加载脚本元信息
+  // v2.0.2 音源加载统计：加载失败不再只写 console.error，
+  // 而是可被诊断报告读取并上报云端，解决「网络全绿但搜不到歌」无从定位的问题。
+  const loadStat = { total: 0, ok: 0, failed: [] };
   let cbSeq = 0;                // APK 原生桥回调编号
   const requestHandlers = [];   // { scriptId, fn }
   const configHandlers = [];    // { scriptId, fn }
@@ -196,13 +199,15 @@
         qualitys: qualitys,
         def: def,
       });
+      if (scripts[scriptId]) scripts[scriptId].registered = true;
     });
   }
 
   // ---------- 加载音源脚本 ----------
   function loadScript(name, code) {
     const id = scripts.length;
-    scripts.push({ id: id, name: name, code: code });
+    scripts.push({ id: id, name: name, code: code, registered: false });
+    loadStat.total++;
     const realGlobal = (typeof window !== 'undefined') ? window : globalThis;
     const scriptLx = makeScriptApi(id, name);
 
@@ -216,10 +221,31 @@
     try {
       const fn = new Function('globalThis', 'self', 'window', code);
       fn.call(scope, scope, scope, scope);
+      loadStat.ok++;
     } catch (e) {
-      console.error('[lx] 脚本加载失败:', name, e);
+      // 记录下来：老内核（如 Chrome < 80）不支持 ?. / ?? 时会在这里抛 SyntaxError，
+      // 表现为整脚本失效、音源一个都不注册，而通用网络自检全程正常。
+      const errName = (e && e.name) || 'Error';
+      const errMsg = (e && e.message) || String(e);
+      loadStat.failed.push({ name: name, error: errName, message: errMsg });
+      console.error('[lx] 脚本加载失败:', name, errName, errMsg);
     }
     return id;
+  }
+
+  // 音源加载统计快照（供诊断报告 / 上报使用）
+  function getLoadStat() {
+    const failedNames = {};
+    loadStat.failed.forEach((f) => { failedNames[f.name] = true; });
+    return {
+      total: loadStat.total,
+      loaded: loadStat.ok,
+      registeredScripts: scripts.filter((s) => s.registered).length,
+      sources: sourceList.length,
+      failed: loadStat.failed.slice(0, 20),
+      // 脚本本身没抛错，但一个音源都没注册——多为脚本内部逻辑/版本校验不通过
+      empty: scripts.filter((s) => !s.registered && !failedNames[s.name]).map((s) => s.name).slice(0, 20),
+    };
   }
 
   // ---------- 调用某脚本的 request 处理器 ----------
@@ -257,6 +283,7 @@
     EVENT_NAMES,
     version: '2.0.0',
     loadScript,
+    getLoadStat,
     getScripts: () => scripts.slice(),
     getSourceList: () => sourceList.slice(),
     findSource: (key) => sourceList.find((s) => s.key === key),

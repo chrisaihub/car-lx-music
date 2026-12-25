@@ -1,18 +1,29 @@
 name: Build APK
 
+# 只在手动触发时构建。
+# 原因：本仓库固定签名密钥（CARLX_KEYSTORE_B64 / CARLX_KEYSTORE_PASS）尚未配置到 Secrets，
+# 若保留 push 触发，每次推代码都会跑出一个必然失败的构建，把提交状态染红。
+# 密钥配好之后，把下面的 push 段取消注释即可恢复自动构建。
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/build.yml'
-      - 'public/**'
-      - 'android/**'
-      - 'build-apk.sh'
-      - 'gen-sources-bundle.js'
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - '.github/workflows/build.yml'
+  #     - 'public/**'
+  #     - 'android/**'
+  #     - 'build-apk.sh'
+  #     - 'gen-sources-bundle.js'
+  #     - 'package.json'
+  #     - 'package-lock.json'
 
 permissions:
   contents: write
+
+# 版本号只在这里改一处：tag / Release 名称 / 说明里的版本号都从这两个变量取
+env:
+  APP_VERSION: '2.0.5'
+  APP_VERSION_CODE: '205'
 
 jobs:
   build:
@@ -29,6 +40,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Install build deps (esbuild for source downgrade)
+        run: npm ci --no-audit --no-fund
+
       - name: Install Android build tools (cmdline-tools + platform-34 + build-tools 34)
         run: |
           mkdir -p tools/sdk/cmdline-tools
@@ -37,6 +51,9 @@ jobs:
           mv /tmp/cmdline/cmdline-tools tools/sdk/cmdline-tools/latest
           yes | tools/sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/tools/sdk" --licenses > /dev/null
           tools/sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root="$PWD/tools/sdk" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Verify source scripts are ES2019-compatible after downgrade
+        run: node tools/verify-es5.js
 
       - name: Build APK
         run: bash build-apk.sh
@@ -58,24 +75,26 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.1
-          name: 车载音乐 v2.0.1
+          tag_name: v${{ env.APP_VERSION }}
+          name: 车载音乐 v${{ env.APP_VERSION }}
           body: |
-            车载洛雪音乐 2.0.1 APK（Android 5.0+，横屏车机）。
+            车载洛雪音乐 ${{ env.APP_VERSION }} APK（Android 5.0+，横屏车机）。
 
-            本版重点：修复车机内「连上网却搜不到歌、网络自检一直卡在检测中」的问题。
+            本版只做一件事：把「同步失败」这个老毛病从根上治好。
 
-            修复内容：
-            1. 原生桥 HTTP 回调加固：JS 侧加超时兜底，原生侧改为 catch Throwable 且异常必回调，杜绝 Promise 永久挂起；
-            2. 网络自检升级为分层诊断：系统信息 → 原生底层探测（DNS / TCP / TLS 分段计时）→ 应用层 HTTP 实测 → 结论建议；
-            3. 新增实时调用日志（设置 - 网络自检 - 查看日志），可复制 / 导出报告，报错会带上异常类型（如 SSLHandshakeException / UnknownHostException）；
-            4. 版本号 2.0.1（versionCode 201）。
+            同步链路修复：
+            1. 拉取与上传分开设超时——读取 30 秒、上传 60 秒。以前统一 20 秒，
+               车机上行走 4G / 热点时上行明显慢于下行，经常上传其实已经落盘却被判超时；
+            2. 上传超时后不再直接报失败，自动回读云端 updatedAt 核对，
+               确认内容已写入就按成功处理并刷新「上次同步」时间，避免反复重传把云端搞膨胀；
+            3. 自动同步失败后按 4 / 8 / 16 / 32 / 60 秒指数退避重试，
+               不再每 4 秒硬撞一次把网络拖垮，失败文案直接写明下次重试倒计时；
+            4. 上传成功后不再后台空转轮询，只在数据真正变化时触发同步。
 
-            ⚠️ 重要：本版起改用固定签名密钥。
-            2.0.0 及更早版本的证书每次构建都不同，因此本次安装需要先卸载旧版再装本版（卸载会清空本地歌单，「设置 - 导出歌单」可先备份）。
-            从 2.0.1 往后签名固定，之后即可在应用内「设置 - 关于与更新 - 检查更新」持续在线升级，不再需要卸载。
+            签名自 2.0.1 起固定，本次可直接覆盖安装，无需卸载。
 
-            网页版 https://carmusic.chrishub.top/ 与 APK 共用 public/ 代码，push 到 main 后由 GitHub Pages 自动部署。
+            网页版 https://carmusic.chrishub.top/ 与 APK 共用 public/ 代码。
 
-            历史版本：v1.0.0 / v1.1.0 / v2.0.0 的 tag 与 Release 均保留。
+            历史版本：v2.0.0 / v1.1.0 / v1.0.0 的 tag 与 Release 均保留；
+            v2.0.1、v2.0.2 的构建产物已在本机丢失，无法补发，标注为缺失。
           files: CarLXMusic-android.apk

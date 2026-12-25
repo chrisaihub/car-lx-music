@@ -51,6 +51,9 @@ public class MainActivity extends Activity {
 
     private static final String LOCAL_URL = "file:///android_asset/index.html";
     private static final String PREFS = "carlx_prefs";
+    private static final String APP_VER = "2.0.5";
+    private static final int REQ_STORAGE = 1;
+    private static final int REQ_LOCATION = 2;
     private static final String KEY_PROXY_ON = "proxy_on";
     private static final String KEY_PROXY_HOST = "proxy_host";
     private static final String KEY_PROXY_PORT = "proxy_port";
@@ -67,8 +70,10 @@ public class MainActivity extends Activity {
 
         // Android 6~9 导出到公共下载目录需存储权限（10+ 走 MediaStore 无需）
         if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT <= 28) {
-            requestPermissions(new String[]{ "android.permission.WRITE_EXTERNAL_STORAGE" }, 1);
+            requestPermissions(new String[]{ "android.permission.WRITE_EXTERNAL_STORAGE" }, REQ_STORAGE);
         }
+        // v2.0.3：定位运行时权限（老版本只声明不申请，Android 6+ 定位一直失败）
+        requestLocationPermission();
 
         webView = new WebView(this);
         WebSettings s = webView.getSettings();
@@ -77,7 +82,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false); // 车机允许自动播放
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/2.0.1");
+        s.setUserAgentString(s.getUserAgentString() + " CarLXMusic/" + APP_VER);
         s.setGeolocationEnabled(true); // 自动主题需要定位
 
         // 兼容旧版前端：lx-local-proxy 的 GET 请求也翻译成包装 JSON
@@ -204,7 +209,7 @@ public class MainActivity extends Activity {
                     o.put("brand", Build.BRAND);
                     o.put("android", Build.VERSION.RELEASE);
                     o.put("sdk", Build.VERSION.SDK_INT);
-                    o.put("app", "2.0.1");
+                    o.put("app", APP_VER);
                     o.put("proxyOn", proxyOn);
                     o.put("proxy", proxyHost + ":" + proxyPort);
                     o.put("time", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -225,6 +230,25 @@ public class MainActivity extends Activity {
                 new Thread(new Runnable() {
                     @Override public void run() {
                         callJs(cbId, probeHost(host));
+                    }
+                }).start();
+            }
+
+            /**
+             * v2.0.3 定位：GPS / 网络 / 最后已知位置依次兜底，异步回调
+             * 回调内容：{ ok, lat, lng, provider, acc, ageMs } 或 { ok:false, error }
+             */
+            @JavascriptInterface
+            public void getLocation(final String cbId) {
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        String result;
+                        try {
+                            result = fetchLocation();
+                        } catch (Throwable t) {
+                            result = locError((t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+                        }
+                        callJs(cbId, result);
                     }
                 }).start();
             }
@@ -307,6 +331,102 @@ public class MainActivity extends Activity {
             o.put("error", msg);
         } catch (Exception ignore) {}
         return o.toString();
+    }
+
+    /** v2.0.3：申请定位运行时权限（已授权则跳过） */
+    private void requestLocationPermission() {
+        try {
+            if (Build.VERSION.SDK_INT >= 23
+                    && checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{
+                        "android.permission.ACCESS_FINE_LOCATION",
+                        "android.permission.ACCESS_COARSE_LOCATION"}, REQ_LOCATION);
+            }
+        } catch (Throwable ignore) {}
+    }
+
+    private String locError(String msg) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", false);
+            o.put("error", msg == null ? "定位失败" : msg);
+        } catch (Exception ignore) {}
+        return o.toString();
+    }
+
+    /**
+     * v2.0.3：取一次定位。先看最后已知位置，再对 GPS / 网络 provider 各订阅一次位置更新，
+     * 最多等 8 秒，谁先回来用谁（车机自带 GPS，通常 1~3 秒内就有结果）。
+     */
+    private String fetchLocation() {
+        try {
+            if (Build.VERSION.SDK_INT >= 23
+                    && checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { requestLocationPermission(); }
+                });
+                return locError("未授权定位（已弹出授权框，授权后重试）");
+            }
+
+            android.location.LocationManager lm =
+                    (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+            if (lm == null) return locError("系统定位服务不可用");
+
+            final android.location.Location[] box = new android.location.Location[1];
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+
+            android.location.LocationListener li = new android.location.LocationListener() {
+                @Override public void onLocationChanged(android.location.Location loc) {
+                    if (loc != null) { box[0] = loc; latch.countDown(); }
+                }
+                @Override public void onProviderEnabled(String provider) {}
+                @Override public void onProviderDisabled(String provider) {}
+                @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+            };
+
+            // 先用最后已知位置兜底（车机刚开机时可能立刻有值）
+            for (String p : new String[]{ android.location.LocationManager.GPS_PROVIDER,
+                    android.location.LocationManager.NETWORK_PROVIDER }) {
+                try {
+                    if (!lm.isProviderEnabled(p)) continue;
+                    android.location.Location last = lm.getLastKnownLocation(p);
+                    if (last != null && (box[0] == null || last.getTime() > box[0].getTime())) box[0] = last;
+                } catch (Throwable ignore) {}
+            }
+
+            // 再订阅一次实时更新，最多等 8 秒
+            boolean listening = false;
+            for (String p : new String[]{ android.location.LocationManager.GPS_PROVIDER,
+                    android.location.LocationManager.NETWORK_PROVIDER,
+                    android.location.LocationManager.PASSIVE_PROVIDER }) {
+                try {
+                    if (!lm.isProviderEnabled(p)) continue;
+                    lm.requestLocationUpdates(p, 0L, 0f, li, getMainLooper());
+                    listening = true;
+                } catch (Throwable ignore) {}
+            }
+            if (listening) {
+                try { latch.await(8, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception ignore) {}
+                try { lm.removeUpdates(li); } catch (Throwable ignore) {}
+            }
+
+            android.location.Location loc = box[0];
+            if (loc == null) return locError("8 秒内未取到定位（确认车机 GPS 已定位或网络定位可用）");
+
+            JSONObject o = new JSONObject();
+            o.put("ok", true);
+            o.put("lat", loc.getLatitude());
+            o.put("lng", loc.getLongitude());
+            String prov = loc.getProvider() == null ? "" : loc.getProvider();
+            o.put("provider", "gps".equals(prov) ? "GPS" : (prov.length() > 0 ? prov : "系统"));
+            if (loc.hasAccuracy()) o.put("acc", Math.round(loc.getAccuracy()));
+            o.put("ageMs", System.currentTimeMillis() - loc.getTime());
+            return o.toString();
+        } catch (Throwable t) {
+            return locError(t.getClass().getSimpleName());
+        }
     }
 
     /** v2.0.1：底层分段探测，DNS 解析 / TCP 443 / TLS 握手逐段计时，定位网络断点 */

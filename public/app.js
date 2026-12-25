@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 
 /* =====================================================================
  * app.js — 车规级洛雪音乐播放器（大屏触控）
@@ -14,20 +14,23 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.1';
-const APP_UA = 'CarLXMusic/2.0.1';
+const APP_VERSION = '2.0.5';
+const APP_UA = 'CarLXMusic/2.0.5';
+// 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
+const CARLX_API = 'https://carlx.chrishub.top';
+const CARLX_TOKEN = 'carlx_9f3d7a1e6b5240c8a7d15e93b6f0247c';
 // 更新清单：Web 版与 index.html 同目录（public/app-update.json）
 const UPDATE_MANIFEST = 'app-update.json';
-// APK（file:// 环境）无法读取同级清单，走统一的代理通道拉取远端清单（免费公开仓库，零付费）
-const UPDATE_MANIFEST_REMOTE = 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json';
-// 远端清单候选顺序：自有域名优先（国内直连稳定、零成本），GitHub raw 兜底
-const UPDATE_MANIFEST_SOURCES = ['https://carmusic.chrishub.top/app-update.json', UPDATE_MANIFEST_REMOTE];
+// APK（file:// 环境）无法读取同级清单，走自建服务拉取远端清单
+const UPDATE_MANIFEST_REMOTE = CARLX_API + '/app-update.json';
+// 远端清单候选顺序：自建服务优先，GitHub raw 兜底
+const UPDATE_MANIFEST_SOURCES = [CARLX_API + '/app-update.json', 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json'];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
-  version: '2.0.1',
-  versionCode: 201,
-  apkUrl: 'https://github.com/chrisaihub/car-lx-music/releases/latest/download/CarLXMusic-android.apk',
-  changelog: 'v2.0.1：修复 APK 联网/搜索卡死（原生桥超时兜底、异常必回调、TLS 兼容），新增诊断日志与网络自检增强。',
+  version: '2.0.5',
+  versionCode: 205,
+  apkUrl: CARLX_API + '/CarLXMusic-android.apk',
+  changelog: 'v2.0.5：修复同步超时误判——拉取/上传分开设超时（30s/60s），上传超时后回读云端确认落盘，失败按指数退避重试。',
 };
 
 const SEARCH_HISTORY_MAX = 20;
@@ -59,6 +62,10 @@ const state = {
 };
 
 const audio = $('#audio');
+
+// v2.0.3：同步运行标志与「同步期间自激抑制」标志，必须早于 saveData 声明
+let syncRunning = false;
+let autoSyncMuted = false;
 
 // =====================================================================
 // 工具函数
@@ -100,8 +107,12 @@ function uid() {
 }
 
 /**
- * 稳定判重键：source +（songmid / id / hash / songId），都缺失时回退 _uid。
+ * 稳定判重键：source +（songmid / id / hash / songId）。
+ * 都缺失时回退内容指纹（source|name|singer|albumName），内容也拿不到才用本地 _uid。
  * 全项目唯一实现，列表判重、收藏判重、多端同步合并都复用它。
+ * v2.0.4 修复：以前无 id 歌曲直接回退 _uid，而 _uid 是本地随机生成的临时标识，
+ * 从云端合入时每条都会重新生成新值 —— 云端同一条无 id 记录因此被反复判定为新歌，
+ * 每次同步都追加一条，收藏一路膨胀到 785 条并让 PUT /api/sync 最终超时。
  */
 function songKey(song) {
   if (!song || typeof song !== 'object') return '';
@@ -114,6 +125,9 @@ function songKey(song) {
     if (s === '' || s === '0' || s === 'undefined' || s === 'null') continue;
     return src + '|' + s;
   }
+  const norm = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ' ');
+  const fp = norm(song.name) + '|' + norm(song.singer) + '|' + norm(song.albumName);
+  if (fp !== '||') return src + '|fp:' + fp;
   return src + '|uid:' + (song._uid || '');
 }
 
@@ -217,7 +231,6 @@ function searchFromHistory(kw) {
 async function boot() {
   loadSettings();
   loadData();
-  loadNet();
   injectSyncUI();
   loadSync();
   loadUpdate();
@@ -250,7 +263,28 @@ async function boot() {
     }
     const all = LX.getSourceList();
     state.sourceCount = all.length;
-    $('#sidebar-status').textContent = `${ok} 个音源脚本 · ${all.length} 个来源已就绪`;
+    // v2.0.2：记录真实音源加载结果。以前 loadScript 内部吞掉异常，这里 ok++ 永远等于脚本总数，
+    // 界面显示「46 个音源脚本已就绪」但实际一个来源都没注册 —— 搜索必然零结果却毫无提示。
+    const st = (typeof LX.getLoadStat === 'function') ? LX.getLoadStat() : null;
+    state.loadStat = st;
+    if (st) {
+      diagLog('SRC', '音源加载：脚本 ' + st.total + ' / 执行成功 ' + st.loaded
+        + ' / 注册成功 ' + st.registeredScripts + ' / 可用来源 ' + st.sources);
+      if (st.failed.length) {
+        diagLog('SRC', '脚本加载失败 ' + st.failed.length + ' 个：'
+          + st.failed.map((f) => f.name + ' [' + f.error + '] ' + f.message).join(' | '));
+      }
+      if (st.empty.length) {
+        diagLog('SRC', '执行成功但未注册来源 ' + st.empty.length + ' 个：' + st.empty.join(' | '));
+      }
+    }
+    if (st && st.sources === 0) {
+      $('#sidebar-status').textContent = '音源全部不可用（' + st.total + ' 个脚本加载失败）';
+    } else if (st && st.failed.length) {
+      $('#sidebar-status').textContent = `${st.sources} 个来源可用 · ${st.failed.length} 个脚本不兼容`;
+    } else {
+      $('#sidebar-status').textContent = `${ok} 个音源脚本 · ${all.length} 个来源已就绪`;
+    }
     renderSourceSettings();
     renderPlaylists();
     restoreQueue();
@@ -295,7 +329,6 @@ function loadSettings() {
   const s = loadJSON(LS_SETTINGS, {});
   if (s.quality) state.quality = s.quality;
   if (typeof s.volume === 'number') state.volume = s.volume;
-  if (typeof s.resume === 'boolean') state.resume = s.resume;
   if (s.theme) state.theme = s.theme;
   if (typeof s.lat === 'number') state.lat = s.lat;
   if (typeof s.lng === 'number') state.lng = s.lng;
@@ -303,41 +336,184 @@ function loadSettings() {
   if (Array.isArray(s.enabledScriptIds)) state.enabledScriptIds = new Set(s.enabledScriptIds);
   audio.volume = state.volume / 100;
   $('#volume-slider').value = state.volume;
-  $('#resume-toggle').checked = state.resume;
   setQualityUI(state.quality);
   applyTheme(state.theme);
 }
 
 // ---------- 主题：夜间 / 白天 / 自动（按当地日出日落） ----------
-const CITY_PRESETS = [
-  ['自动定位', null, null],
-  ['北京', 39.9042, 116.4074],
-  ['上海', 31.2304, 121.4737],
-  ['广州', 23.1291, 113.2644],
-  ['深圳', 22.5431, 114.0579],
-  ['成都', 30.5728, 104.0668],
-  ['重庆', 29.4316, 106.9123],
-  ['杭州', 30.2741, 120.1551],
-  ['武汉', 30.5928, 114.3055],
-  ['西安', 34.3416, 108.9398],
-  ['南京', 32.0603, 118.7969],
-  ['天津', 39.3434, 117.3616],
-  ['苏州', 31.2989, 120.5853],
-  ['长沙', 28.2282, 112.9388],
-  ['郑州', 34.7466, 113.6254],
-  ['青岛', 36.0671, 120.3826],
-  ['沈阳', 41.8057, 123.4315],
-  ['哈尔滨', 45.8038, 126.535],
-  ['昆明', 25.0389, 102.7183],
-  ['乌鲁木齐', 43.8256, 87.6168],
-  ['拉萨', 29.652, 91.1721],
-  ['贵阳', 26.647, 106.6302],
-  ['南宁', 22.817, 108.3665],
-  ['福州', 26.0745, 119.2965],
-  ['厦门', 24.4798, 118.0894],
-  ['济南', 36.6512, 117.1201],
-  ['自定义…', null, null],
+// v2.0.3：城市改为「省级 → 市级」二级，去掉县区；仅用于日出日落与自动主题
+const CITY_GROUPS = [
+  { p: '直辖市', list: [
+    ['北京', 39.9042, 116.4074], ['上海', 31.2304, 121.4737], ['天津', 39.3434, 117.3616], ['重庆', 29.5630, 106.5516],
+  ] },
+  { p: '河北', list: [
+    ['石家庄', 38.0428, 114.5149], ['唐山', 39.6304, 118.1802], ['秦皇岛', 39.9354, 119.5999], ['邯郸', 36.6256, 114.5391],
+    ['保定', 38.8740, 115.4646], ['张家口', 40.7677, 114.8865], ['承德', 40.9515, 117.9634], ['沧州', 38.3037, 116.8388],
+    ['廊坊', 39.5379, 116.6836], ['衡水', 37.7392, 115.6706],
+  ] },
+  { p: '山西', list: [
+    ['太原', 37.8706, 112.5489], ['大同', 40.0903, 113.3001], ['阳泉', 37.8569, 113.5805], ['长治', 36.1954, 113.1163],
+    ['晋城', 35.4976, 112.8515], ['朔州', 39.3317, 112.4328], ['晋中', 37.6870, 112.7528], ['运城', 35.0263, 111.0039],
+    ['忻州', 38.4167, 112.7341], ['临汾', 36.0880, 111.5190], ['吕梁', 37.5244, 111.1345],
+  ] },
+  { p: '内蒙古', list: [
+    ['呼和浩特', 40.8414, 111.7519], ['包头', 40.6574, 109.8404], ['乌海', 39.6538, 106.7942], ['赤峰', 42.2586, 118.8878],
+    ['通辽', 43.6529, 122.2446], ['鄂尔多斯', 39.6083, 109.7813], ['呼伦贝尔', 49.2122, 119.7362],
+    ['巴彦淖尔', 40.7574, 107.3877], ['乌兰察布', 40.9945, 113.1326],
+  ] },
+  { p: '辽宁', list: [
+    ['沈阳', 41.8057, 123.4315], ['大连', 38.9140, 121.6147], ['鞍山', 41.1086, 122.9946], ['抚顺', 41.8807, 123.9572],
+    ['本溪', 41.2940, 123.7663], ['丹东', 40.0008, 124.3547], ['锦州', 41.0952, 121.1270], ['营口', 40.6674, 122.2350],
+    ['阜新', 42.0216, 121.6703], ['辽阳', 41.2694, 123.1731], ['盘锦', 41.1198, 122.0708], ['铁岭', 42.2906, 123.8442],
+    ['朝阳', 41.5767, 120.4511], ['葫芦岛', 40.7111, 120.8367],
+  ] },
+  { p: '吉林', list: [
+    ['长春', 43.8171, 125.3235], ['吉林', 43.8378, 126.5496], ['四平', 43.1703, 124.3504], ['辽源', 42.8879, 125.1435],
+    ['通化', 41.7284, 125.9397], ['白山', 41.9408, 126.4235], ['松原', 45.1411, 124.8253], ['白城', 45.6192, 122.8389],
+    ['延吉', 42.9069, 129.5089],
+  ] },
+  { p: '黑龙江', list: [
+    ['哈尔滨', 45.8038, 126.5350], ['齐齐哈尔', 47.3543, 123.9180], ['鸡西', 45.2952, 130.9693], ['鹤岗', 47.3498, 130.2976],
+    ['双鸭山', 46.6466, 131.1591], ['大庆', 46.5893, 125.1040], ['伊春', 47.7276, 128.8411], ['佳木斯', 46.7997, 130.3189],
+    ['七台河', 45.7706, 131.0033], ['牡丹江', 44.5514, 129.6331], ['黑河', 50.2458, 127.5286], ['绥化', 46.6537, 126.9686],
+  ] },
+  { p: '江苏', list: [
+    ['南京', 32.0603, 118.7969], ['无锡', 31.4900, 120.3119], ['徐州', 34.2044, 117.2858], ['常州', 31.8107, 119.9739],
+    ['苏州', 31.2989, 120.5853], ['南通', 31.9802, 120.8943], ['连云港', 34.5966, 119.2216], ['淮安', 33.6103, 119.0154],
+    ['盐城', 33.3477, 120.1618], ['扬州', 32.3942, 119.4125], ['镇江', 32.1878, 119.4250], ['泰州', 32.4558, 119.9229],
+    ['宿迁', 33.9631, 118.2757],
+  ] },
+  { p: '浙江', list: [
+    ['杭州', 30.2741, 120.1551], ['宁波', 29.8683, 121.5440], ['温州', 27.9938, 120.6994], ['嘉兴', 30.7522, 120.7550],
+    ['湖州', 30.8926, 120.0863], ['绍兴', 30.0023, 120.5810], ['金华', 29.0784, 119.6474], ['衢州', 28.9359, 118.8747],
+    ['舟山', 29.9853, 122.2072], ['台州', 28.6564, 121.4208], ['丽水', 28.4672, 119.9228],
+  ] },
+  { p: '安徽', list: [
+    ['合肥', 31.8206, 117.2272], ['芜湖', 31.3526, 118.4331], ['蚌埠', 32.9160, 117.3891], ['淮南', 32.6255, 116.9994],
+    ['马鞍山', 31.6702, 118.5062], ['淮北', 33.9558, 116.7984], ['铜陵', 30.9446, 117.8121], ['安庆', 30.5435, 117.0633],
+    ['黄山', 29.7147, 118.3376], ['滁州', 32.3018, 118.3160], ['阜阳', 32.8967, 115.8142], ['宿州', 33.6469, 116.9644],
+    ['六安', 31.7529, 116.5089], ['亳州', 33.8445, 115.7786], ['池州', 30.6648, 117.4916], ['宣城', 30.9408, 118.7590],
+  ] },
+  { p: '福建', list: [
+    ['福州', 26.0745, 119.2965], ['厦门', 24.4798, 118.0894], ['莆田', 25.4310, 119.0078], ['三明', 26.2639, 117.6394],
+    ['泉州', 24.8741, 118.6757], ['漳州', 24.5108, 117.6471], ['南平', 26.6418, 118.1777], ['龙岩', 25.0751, 117.0173],
+    ['宁德', 26.6656, 119.5274],
+  ] },
+  { p: '江西', list: [
+    ['南昌', 28.6820, 115.8579], ['景德镇', 29.2687, 117.1784], ['萍乡', 27.6229, 113.8542], ['九江', 29.7055, 116.0019],
+    ['新余', 27.8174, 114.9173], ['鹰潭', 28.2602, 117.0692], ['赣州', 25.8309, 114.9350], ['吉安', 27.1139, 114.9925],
+    ['宜春', 27.8145, 114.4162], ['抚州', 27.9490, 116.3583], ['上饶', 28.4550, 117.9430],
+  ] },
+  { p: '山东', list: [
+    ['济南', 36.6512, 117.1201], ['青岛', 36.0671, 120.3826], ['淄博', 36.8131, 118.0548], ['枣庄', 34.8107, 117.3239],
+    ['东营', 37.4341, 118.6747], ['烟台', 37.4638, 121.4479], ['潍坊', 36.7069, 119.1618], ['济宁', 35.4149, 116.5871],
+    ['泰安', 36.1937, 117.0883], ['威海', 37.5128, 122.1204], ['日照', 35.4164, 119.5269], ['临沂', 35.1042, 118.3564],
+    ['德州', 37.4355, 116.3576], ['聊城', 36.4567, 115.9852], ['滨州', 37.3835, 117.9705], ['菏泽', 35.2332, 115.4806],
+  ] },
+  { p: '河南', list: [
+    ['郑州', 34.7466, 113.6254], ['开封', 34.7975, 114.3076], ['洛阳', 34.6197, 112.4540], ['平顶山', 33.7662, 113.1926],
+    ['安阳', 36.0999, 114.3931], ['新乡', 35.3027, 113.9268], ['焦作', 35.2159, 113.2418], ['濮阳', 35.7615, 115.0290],
+    ['许昌', 34.0357, 113.8539], ['漯河', 33.5812, 114.0166], ['三门峡', 34.7732, 111.1944], ['南阳', 32.9908, 112.5285],
+    ['商丘', 34.4143, 115.6564], ['信阳', 32.1470, 114.0913], ['周口', 33.6256, 114.6499], ['驻马店', 32.9802, 114.0221],
+  ] },
+  { p: '湖北', list: [
+    ['武汉', 30.5928, 114.3055], ['黄石', 30.1997, 115.0389], ['十堰', 32.6294, 110.7981], ['宜昌', 30.6919, 111.2865],
+    ['襄阳', 32.0090, 112.1226], ['鄂州', 30.3917, 114.8949], ['荆门', 31.0354, 112.1994], ['孝感', 30.9245, 113.9169],
+    ['荆州', 30.3350, 112.2411], ['黄冈', 30.4461, 114.8723], ['咸宁', 29.8416, 114.3223], ['随州', 31.6902, 113.3825],
+  ] },
+  { p: '湖南', list: [
+    ['长沙', 28.2282, 112.9388], ['株洲', 27.8274, 113.1341], ['湘潭', 27.8297, 112.9447], ['衡阳', 26.8934, 112.5720],
+    ['邵阳', 27.2389, 111.4677], ['岳阳', 29.3570, 113.1290], ['常德', 29.0316, 111.6990], ['张家界', 29.1170, 110.4792],
+    ['益阳', 28.5539, 112.3552], ['郴州', 25.7706, 113.0149], ['永州', 26.4204, 111.6081], ['怀化', 27.5549, 109.9784],
+    ['娄底', 27.6972, 111.9944],
+  ] },
+  { p: '广东', list: [
+    ['广州', 23.1291, 113.2644], ['深圳', 22.5431, 114.0579], ['珠海', 22.2710, 113.5767], ['汕头', 23.3541, 116.6819],
+    ['佛山', 23.0215, 113.1214], ['韶关', 24.8100, 113.5972], ['湛江', 21.2707, 110.3594], ['肇庆', 23.0469, 112.4654],
+    ['江门', 22.5789, 113.0815], ['茂名', 21.6633, 110.9255], ['惠州', 23.1115, 114.4152], ['梅州', 24.2884, 116.1178],
+    ['汕尾', 22.7862, 115.3750], ['河源', 23.7440, 114.7003], ['阳江', 21.8591, 111.9822], ['清远', 23.6818, 113.0561],
+    ['东莞', 23.0207, 113.7518], ['中山', 22.5176, 113.3926], ['潮州', 23.6567, 116.6323], ['揭阳', 23.5497, 116.3725],
+    ['云浮', 22.9151, 112.0444],
+  ] },
+  { p: '广西', list: [
+    ['南宁', 22.8170, 108.3665], ['柳州', 24.3264, 109.4281], ['桂林', 25.2736, 110.2900], ['梧州', 23.4770, 111.2791],
+    ['北海', 21.4813, 109.1201], ['防城港', 21.6867, 108.3549], ['钦州', 21.9816, 108.6542], ['贵港', 23.1115, 109.5989],
+    ['玉林', 22.6540, 110.1810], ['百色', 23.9021, 106.6161], ['贺州', 24.4039, 111.5666], ['河池', 24.6929, 108.0853],
+    ['来宾', 23.7521, 109.2212], ['崇左', 22.3770, 107.3645],
+  ] },
+  { p: '海南', list: [
+    ['海口', 20.0444, 110.1999], ['三亚', 18.2528, 109.5119], ['儋州', 19.5173, 109.5808],
+  ] },
+  { p: '四川', list: [
+    ['成都', 30.5728, 104.0668], ['自贡', 29.3392, 104.7784], ['攀枝花', 26.5823, 101.7186], ['泸州', 28.8891, 105.4433],
+    ['德阳', 31.1289, 104.3979], ['绵阳', 31.4675, 104.6796], ['广元', 32.4356, 105.8437], ['遂宁', 30.5328, 105.5930],
+    ['内江', 29.5801, 105.0584], ['乐山', 29.5521, 103.7660], ['南充', 30.8373, 106.1106], ['眉山', 30.0484, 103.8316],
+    ['宜宾', 28.7602, 104.6308], ['广安', 30.4564, 106.6333], ['达州', 31.2093, 107.4680], ['雅安', 30.0105, 103.0425],
+    ['巴中', 31.8588, 106.7537], ['资阳', 30.1289, 104.6279],
+  ] },
+  { p: '贵州', list: [
+    ['贵阳', 26.6470, 106.6302], ['六盘水', 26.5927, 104.8307], ['遵义', 27.7257, 106.9274], ['安顺', 26.2456, 105.9322],
+    ['毕节', 27.3017, 105.2850], ['铜仁', 27.7183, 109.1916],
+  ] },
+  { p: '云南', list: [
+    ['昆明', 25.0389, 102.7183], ['曲靖', 25.4899, 103.7961], ['玉溪', 24.3505, 102.5467], ['保山', 25.1120, 99.1611],
+    ['昭通', 27.3380, 103.7170], ['丽江', 26.8721, 100.2330], ['普洱', 22.7770, 100.9720], ['临沧', 23.8842, 100.0888],
+    ['大理', 25.6065, 100.2676], ['景洪', 22.0017, 100.7978],
+  ] },
+  { p: '西藏', list: [
+    ['拉萨', 29.6520, 91.1721], ['日喀则', 29.2690, 88.8800], ['昌都', 31.1406, 97.1721], ['林芝', 29.6493, 94.3624],
+  ] },
+  { p: '陕西', list: [
+    ['西安', 34.3416, 108.9398], ['铜川', 34.8967, 108.9452], ['宝鸡', 34.3619, 107.2371], ['咸阳', 34.3299, 108.7093],
+    ['渭南', 34.4994, 109.5098], ['延安', 36.5853, 109.4898], ['汉中', 33.0776, 107.0238], ['榆林', 38.2854, 109.7344],
+    ['安康', 32.6849, 109.0293], ['商洛', 33.8680, 109.9404],
+  ] },
+  { p: '甘肃', list: [
+    ['兰州', 36.0611, 103.8343], ['嘉峪关', 39.7729, 98.2891], ['金昌', 38.5142, 102.1880], ['白银', 36.5447, 104.1387],
+    ['天水', 34.5809, 105.7249], ['武威', 37.9283, 102.6380], ['张掖', 38.9256, 100.4498], ['平凉', 35.5428, 106.6650],
+    ['酒泉', 39.7325, 98.4941], ['庆阳', 35.7090, 107.6380], ['定西', 35.5806, 104.6262], ['陇南', 33.4007, 104.9217],
+  ] },
+  { p: '青海', list: [
+    ['西宁', 36.6171, 101.7782], ['海东', 36.5029, 102.1043], ['格尔木', 36.4067, 94.9027],
+  ] },
+  { p: '宁夏', list: [
+    ['银川', 38.4872, 106.2309], ['石嘴山', 39.0134, 106.3831], ['吴忠', 37.9975, 106.1988], ['固原', 36.0046, 106.2425],
+    ['中卫', 37.5149, 105.1896],
+  ] },
+  { p: '新疆', list: [
+    ['乌鲁木齐', 43.8256, 87.6168], ['克拉玛依', 45.5798, 84.8891], ['吐鲁番', 42.9513, 89.1895], ['哈密', 42.8270, 93.5150],
+    ['昌吉', 44.0112, 87.3082], ['库尔勒', 41.7259, 86.1746], ['阿克苏', 41.1675, 80.2605], ['喀什', 39.4704, 75.9898],
+    ['伊宁', 43.9096, 81.3244], ['石河子', 44.3059, 86.0411],
+  ] },
+  { p: '港澳台', list: [
+    ['香港', 22.3193, 114.1694], ['澳门', 22.1987, 113.5439], ['台北', 25.0330, 121.5654], ['高雄', 22.6273, 120.3014],
+    ['台中', 24.1477, 120.6736],
+  ] },
 ];
+const CITY_AUTO = '自动定位';
+const CITY_CUSTOM = '自定义…';
+
+function cityOptionValue(province, name) { return province + '|' + name; }
+
+function findCity(value) {
+  for (let i = 0; i < CITY_GROUPS.length; i++) {
+    const g = CITY_GROUPS[i];
+    for (let j = 0; j < g.list.length; j++) {
+      if (cityOptionValue(g.p, g.list[j][0]) === value) return { province: g.p, city: g.list[j] };
+    }
+  }
+  return null;
+}
+
+function matchCityByPosition(pos) {
+  for (let i = 0; i < CITY_GROUPS.length; i++) {
+    const g = CITY_GROUPS[i];
+    for (let j = 0; j < g.list.length; j++) {
+      if (g.list[j][1] === pos.lat && g.list[j][2] === pos.lng) return cityOptionValue(g.p, g.list[j][0]);
+    }
+  }
+  return '';
+}
 
 // 日出/日落（当地自午夜起的分钟数），NOAA 近似算法，精度约 ±2 分钟
 function calcSunTimes(date, lat, lng) {
@@ -424,30 +600,75 @@ function renderCitySelect() {
   const sel = $('#city-select');
   if (!sel) return;
   sel.innerHTML = '';
-  CITY_PRESETS.forEach((c) => {
+  // 「常用」组：自动定位 + 自定义
+  const common = document.createElement('optgroup');
+  common.label = '常用';
+  [CITY_AUTO, CITY_CUSTOM].forEach((name) => {
     const o = document.createElement('option');
-    o.value = c[0];
-    o.textContent = c[0];
-    sel.appendChild(o);
+    o.value = name;
+    o.textContent = name;
+    common.appendChild(o);
+  });
+  sel.appendChild(common);
+  // 「省级 → 市级」二级分组
+  CITY_GROUPS.forEach((g) => {
+    const grp = document.createElement('optgroup');
+    grp.label = g.p;
+    g.list.forEach((c) => {
+      const o = document.createElement('option');
+      o.value = cityOptionValue(g.p, c[0]);
+      o.textContent = c[0];
+      grp.appendChild(o);
+    });
+    sel.appendChild(grp);
   });
   const pos = getPosition();
   if (pos) {
-    const match = CITY_PRESETS.find((c) => c[1] === pos.lat && c[2] === pos.lng);
-    sel.value = match ? match[0] : '自动定位';
+    const matched = matchCityByPosition(pos);
+    sel.value = matched || CITY_AUTO;
   } else {
-    sel.value = '自动定位';
+    sel.value = CITY_AUTO;
   }
 }
 
+// v2.0.3：定位优先走原生桥（GPS + 网络 + 最后已知位置），失败再退回浏览器定位。
+// 老版本只声明了权限却从未申请运行时权限，Android 6+ 上 WebView 定位必然失败。
 function requestLocation(cb) {
+  const bridge = window.NativeBridge;
+  let done = false;
+  const finish = (lat, lng, from) => {
+    if (done) return;
+    done = true;
+    if (lat != null && lng != null) diagLog('GEO', '定位成功（' + from + '）：' + lat + ',' + lng);
+    else diagLog('GEO', '定位失败（' + from + '）');
+    cb(lat, lng);
+  };
+  if (bridge && typeof bridge.getLocation === 'function') {
+    try {
+      bridge.getLocation(function (json) {
+        let d = null;
+        try { d = typeof json === 'string' ? JSON.parse(json) : json; } catch (e) { d = null; }
+        if (d && d.ok && typeof d.lat === 'number' && typeof d.lng === 'number') {
+          finish(d.lat, d.lng, d.provider || '原生');
+        } else {
+          webGeo(finish);
+        }
+      });
+      return;
+    } catch (e) { /* 落到浏览器定位 */ }
+  }
+  webGeo(finish);
+}
+
+function webGeo(finish) {
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
-      (p) => cb(p.coords.latitude, p.coords.longitude),
-      () => cb(null, null),
+      (p) => finish(p.coords.latitude, p.coords.longitude, 'WebView'),
+      () => finish(null, null, 'WebView'),
       { timeout: 8000, maximumAge: 600000 }
     );
   } else {
-    cb(null, null);
+    finish(null, null, '无定位接口');
   }
 }
 
@@ -463,7 +684,6 @@ function saveSettings() {
   saveJSON(LS_SETTINGS, {
     quality: state.quality,
     volume: state.volume,
-    resume: state.resume,
     theme: state.theme,
     lat: state.lat,
     lng: state.lng,
@@ -514,7 +734,7 @@ function saveData() {
     // 写入失败必须让用户知道（以前静默吞掉，导致“加歌成功但重开就没了”）
     toast('保存失败：本地存储空间不足');
   }
-  scheduleAutoSync();
+  if (!autoSyncMuted) scheduleAutoSync();
   return ok;
 }
 
@@ -1193,16 +1413,6 @@ function diagBridgeCaps() {
   }
   return '有 [' + keys.join(', ') + ']';
 }
-function diagProxyText() {
-  let proxy = 'Web 模式（服务器代理）';
-  if (window.NativeBridge && window.NativeBridge.getProxy) {
-    try {
-      const p = JSON.parse(window.NativeBridge.getProxy());
-      proxy = p.on ? (p.host + ':' + p.port) : '未启用';
-    } catch (e) { proxy = '读取失败'; }
-  }
-  return proxy + (netState.on ? ' / 界面勾选: 开' : ' / 界面勾选: 关');
-}
 function diagEnv() {
   const L = [];
   L.push('时间: ' + new Date().toString());
@@ -1216,13 +1426,55 @@ function diagEnv() {
   if (window.NativeBridge && window.NativeBridge.diagInfo) {
     try { L.push('系统: ' + window.NativeBridge.diagInfo()); } catch (e) { L.push('系统: 读取失败 ' + (e.message || e)); }
   }
-  L.push('代理: ' + diagProxyText());
+  L.push('语法: ' + diagKernel());
   return L;
 }
+function diagKernel() {
+  const ua = navigator.userAgent || '';
+  const m = /Chrome\/(\d+)/.exec(ua);
+  const chrome = m ? m[1] : '未知';
+  const isWv = /; wv\)/.test(ua);
+  // 能力探测：只有真正被引擎解析通过才算支持，比猜内核版本可靠
+  const probe = (name, src) => {
+    try { new Function(src); return name + ':支持'; } catch (e) { return name + ':不支持(' + ((e && e.name) || '错误') + ')'; }
+  };
+  const feats = [
+    probe('可选链?.', 'var a={};a?.b;'),
+    probe('空值合并??', 'var a=null;var b=a??1;'),
+    probe('async/await', 'async function f(){await 1;}'),
+    probe('Object.assign', 'Object.assign({},{});'),
+  ];
+  return '内核: Chrome/' + chrome + (isWv ? ' (WebView)' : '') + ' / ' + feats.join(', ');
+}
+
+function diagSourceSection() {
+  const L = [];
+  const st = state.loadStat || (window.LX && typeof window.LX.getLoadStat === 'function' ? window.LX.getLoadStat() : null);
+  if (!st) { L.push('（LX 运行时未就绪，无法读取音源加载统计）'); return L; }
+  L.push('脚本总数: ' + st.total + ' / 执行成功: ' + st.loaded
+    + ' / 注册成功: ' + st.registeredScripts + ' / 可用来源: ' + st.sources);
+  if (st.failed.length) {
+    L.push('加载失败 ' + st.failed.length + ' 个（多半是老内核不支持新语法）:');
+    st.failed.forEach((f) => L.push('  - ' + f.name + ' [' + f.error + '] ' + f.message));
+  } else {
+    L.push('加载失败: 无');
+  }
+  if (st.empty.length) {
+    L.push('执行成功但未注册任何来源 ' + st.empty.length + ' 个:');
+    st.empty.forEach((n) => L.push('  - ' + n));
+  }
+  if (!st.failed.length && !st.empty.length && st.sources === 0) {
+    L.push('异常：全部脚本都「成功」但可用来源为 0，请检查 bundle 是否被打入 APK。');
+  }
+  return L;
+}
+
 function diagReport() {
   const L = ['===== CarLXMusic 诊断报告 ====='];
   diagEnv().forEach((x) => L.push(x));
-  L.push('===== 调用日志（' + diagBuf.length + ' 条）=====');
+  L.push('', '===== 音源加载统计 =====');
+  diagSourceSection().forEach((x) => L.push(x));
+  L.push('', '===== 调用日志（' + diagBuf.length + ' 条）=====');
   diagBuf.forEach((x) => L.push(x));
   return L.join('\n');
 }
@@ -1363,25 +1615,84 @@ function parseJsonBody(d) {
   try { return JSON.parse(d.body || 'null'); } catch (e) { return null; }
 }
 
-// ---------- 网络代理（复用手机 / 服务器上的 Clash）+ 一键自检 ----------
-const LS_NET = 'car_lx_net';
-const netState = { on: false, host: '', port: '7890' };
-function loadNet() {
-  const s = loadJSON(LS_NET, {});
-  netState.on = !!s.on;
-  netState.host = s.host || '';
-  netState.port = s.port || '7890';
-  if ($('#proxy-on')) $('#proxy-on').checked = netState.on;
-  if ($('#proxy-host')) $('#proxy-host').value = netState.host;
-  if ($('#proxy-port')) $('#proxy-port').value = netState.port;
-  applyProxy();
+// ---------- v2.0.3：代理功能整块移除，只保留「网络自检」 ----------
+// ---------- 音源搜索实测：直接打一发真实搜索，看每个音源到底能不能出结果 ----------
+async function diagSourceLive(lines, show) {
+  const srcs = enabledSources().filter((s) => searchActionOf(s)).slice(0, 6);
+  if (!srcs.length) {
+    lines.push('没有启用任何支持搜索的音源，无法实测');
+    show();
+    return { ok: 0, bad: 0 };
+  }
+  const kw = '周杰伦';
+  let ok = 0;
+  let bad = 0;
+  for (const s of srcs) {
+    const t0 = Date.now();
+    let line;
+    try {
+      const raw = await Promise.race([
+        LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
+          keyword: kw, text: kw, key: kw, search: kw, page: 1, limit: 10, type: 'music',
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('超时 10s')), 10000)),
+      ]);
+      const list = normalizeSearchList(raw) || [];
+      if (list.length > 0) {
+        ok++;
+        line = s.name + ' → ' + list.length + ' 条 (' + (Date.now() - t0) + 'ms)';
+      } else {
+        bad++;
+        line = s.name + ' → 0 条（接口通但无结果）(' + (Date.now() - t0) + 'ms)';
+      }
+    } catch (e) {
+      bad++;
+      line = s.name + ' → 失败 ' + ((e && e.message) || e) + ' (' + (Date.now() - t0) + 'ms)';
+    }
+    lines.push(line);
+    diagLog('SRC', '搜索实测 ' + line);
+    show();
+  }
+  return { ok: ok, bad: bad };
 }
-function saveNet() { saveJSON(LS_NET, netState); }
-function applyProxy() {
-  if (window.NativeBridge && window.NativeBridge.setProxy) {
-    try { window.NativeBridge.setProxy(netState.on ? '1' : '0', netState.host, netState.port); } catch (e) {}
+
+// ---------- 诊断报告自动上报 ----------
+// 车机上导出文件、复制长文本都很麻烦，出问题时直接把报告传到自有域名边缘 KV，
+// 维护端用 token 读回即可，不需要用户做任何搬运。
+const DIAG_UPLOAD_URL = CARLX_API + '/api/diag';
+let diagLastId = '';
+async function diagUpload(silent) {
+  const payload = {
+    version: APP_VERSION,
+    ua: navigator.userAgent || '',
+    loadStat: state.loadStat || null,
+    report: diagReport(),
+  };
+  let body = '';
+  try { body = JSON.stringify(payload); }
+  catch (e) { toast('上报失败：报告序列化异常'); return ''; }
+  const setStatus = (t) => { const el = $('#diag-upload-status'); if (el) el.textContent = t; };
+  setStatus('正在上报…');
+  try {
+    const d = await httpJson('POST', DIAG_UPLOAD_URL, { 'Content-Type': 'application/json' }, body, 20000);
+    const j = parseJsonBody(d) || {};
+    if (j.ok && j.id) {
+      diagLastId = j.id;
+      diagLog('DIAG', '诊断报告已上报，编号 ' + j.id);
+      setStatus('已上报 #' + j.id + ' · ' + new Date().toLocaleTimeString());
+      toast('诊断报告已上报 #' + j.id);
+      return j.id;
+    }
+    throw new Error(j.error || ('HTTP ' + ((d && d.statusCode) || 0)));
+  } catch (e) {
+    const m = (e && e.message) || String(e);
+    diagLog('DIAG', '诊断上报失败 ' + m);
+    setStatus('上报失败：' + m);
+    if (!silent) toast('上报失败：' + m);
+    return '';
   }
 }
+
 async function netDiag() {
   const el = $('#net-diag-result');
   if (!el) return;
@@ -1398,7 +1709,7 @@ async function netDiag() {
   lines.push('', '── 底层探测（原生）──');
   show();
   if (window.NativeBridge && window.NativeBridge.probe) {
-    for (const host of ['www.baidu.com', 'carmusic.chrishub.top', 'api.github.com']) {
+    for (const host of ['www.baidu.com', 'carlx.chrishub.top']) {
       const t0 = Date.now();
       const r = await nativeProbe(host);
       const line = fmtProbe(host, r) + '  [' + (Date.now() - t0) + 'ms]';
@@ -1416,9 +1727,9 @@ async function netDiag() {
   show();
   const targets = [
     ['国内网络', 'https://www.baidu.com'],
-    ['自有域名', 'https://carmusic.chrishub.top/app-update.json'],
-    ['Gitee 同步', 'https://gitee.com/api/v5/gists'],
-    ['GitHub（需代理）', 'https://api.github.com'],
+    ['音乐后端', CARLX_API + '/api/health'],
+    ['版本清单', CARLX_API + '/app-update.json'],
+    ['APK 下载', CARLX_API + '/CarLXMusic-android.apk'],
   ];
   const failed = [];
   for (const it of targets) {
@@ -1437,20 +1748,42 @@ async function netDiag() {
     show();
   }
 
-  // 3) 结论与下一步提示
+  // 3) 音源加载统计 + 真实搜索实测（v2.0.2 新增）
+  // 以前只有通用站点探测：网络全绿、音源脚本在老内核里全部 SyntaxError 时，
+  // 自检依旧报「一切正常」，把排查方向完全带偏。
+  lines.push('', '── 音源加载统计 ──');
+  diagSourceSection().forEach((x) => lines.push(x));
+  show();
+
+  lines.push('', '── 音源搜索实测（关键词：周杰伦）──');
+  show();
+  const live = await diagSourceLive(lines, show);
+
+  // 4) 结论与下一步提示
   lines.push('', '── 结论 ──');
   if (!window.NativeBridge) {
     lines.push('Web 模式：请求经服务器代理转发，车机版请以 APK 环境为准。');
   } else if (!window.NativeBridge.httpRequest) {
     lines.push('严重：原生桥缺少 httpRequest，APK 内所有联网请求都会失败。');
   }
-  lines.push('代理: ' + diagProxyText());
   lines.push(failed.length
     ? ('异常项: ' + failed.join('、') + '（网络层未打通，先在车机上确认蜂窝/WiFi 与代理）')
-    : '全部连通，网络层正常；若仍搜不到歌，问题在音源解析而非网络。');
-  lines.push('可点「复制报告」「导出报告」把上述内容发出来进一步定位。');
+    : '通用站点全部连通，网络层正常。');
+
+  const st = state.loadStat;
+  if (st && st.sources === 0) {
+    lines.push('根因指向音源：' + st.total + ' 个音源脚本一个来源都没注册成功，搜索必然 0 结果。');
+    if (st.failed.length) lines.push('其中 ' + st.failed.length + ' 个脚本执行报错，老内核不支持新语法（?. / ??）是最常见原因。');
+  } else if (live.ok === 0 && live.bad > 0) {
+    lines.push('音源已正常加载，但实测搜索全部无结果，问题在各音源服务端（接口失效或被墙），不是车机网络。');
+  } else if (live.ok > 0) {
+    lines.push('实测 ' + live.ok + ' 个音源可正常返回结果，本机搜索链路是通的。');
+  }
+  lines.push('报告会自动上报云端，维护端可直接读取，无需手动复制或导出。');
   show();
-  diagLog('DIAG', '自检完成，异常项 ' + (failed.length ? failed.join('、') : '无'));
+  diagLog('DIAG', '自检完成，异常项 ' + (failed.length ? failed.join('、') : '无')
+    + ' / 可用来源 ' + (st ? st.sources : '?') + ' / 实测成功 ' + live.ok);
+  await diagUpload(true);
 }
 
 // ---------- 同步能力入口开关（仅 APK 可用，公网网页版不含任何凭据表单） ----------
@@ -1462,30 +1795,14 @@ const SYNC_ENABLED = /CarLXMusic/i.test(navigator.userAgent || '');
 const SYNC_UI_HTML = ''
   + '<div class="settings-group" id="sync-group">'
   + '<div class="settings-title">多端同步（仅 APK）</div>'
-  + '<div class="settings-desc">仅在本机安装的 APK 内可用；Gitee 免费且国内直连（推荐），坚果云/WebDAV 与 GitHub 可选。</div>'
-  + '<div class="settings-row"><label>后端</label>'
-  + '<div class="seg" id="sync-backend-seg">'
-  + '<button data-b="gitee">Gitee</button><button data-b="webdav">坚果云</button><button data-b="gist">GitHub</button>'
-  + '</div></div>'
-  + '<div id="sync-gitee-fields">'
-  + '<div class="settings-row"><label>私人令牌</label><input id="sync-gitee-token" type="password" class="sync-input" placeholder="Gitee 私人访问令牌（勾选 gist 权限）" /></div>'
-  + '</div>'
-  + '<div id="sync-wd-fields">'
-  + '<div class="settings-row"><label>WebDAV 地址</label><input id="sync-wd-base" class="sync-input" placeholder="https://dav.jianguoyun.com/dav/" /></div>'
-  + '<div class="settings-row"><label>文件路径</label><input id="sync-wd-path" class="sync-input" placeholder="/car-lx-music-sync.json" /></div>'
-  + '<div class="settings-row"><label>账号</label><input id="sync-wd-user" class="sync-input" placeholder="坚果云邮箱" /></div>'
-  + '<div class="settings-row"><label>应用密码</label><input id="sync-wd-pass" type="password" class="sync-input" placeholder="坚果云应用密码" /></div>'
-  + '</div>'
-  + '<div id="sync-gist-fields" class="hidden">'
-  + '<div class="settings-row"><label>GitHub Token</label><input id="sync-token" type="password" class="sync-input" placeholder="ghp_…" /></div>'
-  + '</div>'
+  + '<div class="settings-desc">v2.0.3 起同步直连自有服务，不用再填任何第三方令牌；多端装同一个包即可互通。</div>'
+  + '<div class="settings-row"><label>服务状态</label><div class="settings-desc" id="sync-service">检测中…</div></div>'
   + '<div class="settings-row"><label>自动同步</label>'
-  + '<div class="switch"><input type="checkbox" id="sync-auto" /><span class="slider"></span></div></div>'
+  + '<label class="switch"><input type="checkbox" id="sync-auto" /><span class="slider"></span></label></div>'
   + '<div class="settings-row"><label>操作</label>'
-  + '<div class="btn-row"><button id="btn-sync-now" class="primary">立即同步</button><button id="btn-sync-unbind" class="ghost">解除绑定</button></div>'
+  + '<div class="btn-row"><button id="btn-sync-now" class="primary">立即同步</button><button id="btn-sync-unbind" class="ghost">清除同步记录</button></div>'
   + '</div>'
-  + '<div class="settings-desc" id="sync-status">未配置</div>'
-  + '<div class="settings-desc">凭证仅存本机浏览器；多端填同一账号即可互通。</div>'
+  + '<div class="settings-desc" id="sync-status">未同步</div>'
   + '</div>';
 
 function injectSyncUI() {
@@ -1501,69 +1818,60 @@ function injectSyncUI() {
   else scroll.insertAdjacentHTML('beforeend', SYNC_UI_HTML);
 }
 
-// ---------- 多端同步（Gitee 免费国内直连 / WebDAV / GitHub Gist） ----------
+// ---------- 多端同步（v2.0.3：直连自有服务，不再依赖 Gitee / 坚果云 / GitHub） ----------
 const LS_SYNC = 'car_lx_sync';
-const SYNC_FILENAME = 'car-lx-music-sync.json';
-const GITEE_API = 'https://gitee.com/api/v5/gists';
-const GIST_API = 'https://api.github.com/gists';
+const CARLX_SYNC_URL = CARLX_API + '/api/sync';
 
 const syncState = {
-  backend: 'gitee', // gitee | webdav | gist
-  giteeToken: '',
-  giteeId: '',
-  wdBase: 'https://dav.jianguoyun.com/dav/',  // 坚果云 WebDAV 根地址
-  wdPath: '/' + SYNC_FILENAME,
-  wdUser: '',
-  wdPass: '',
-  token: '',        // GitHub Token
-  gistId: '',
   lastSync: 0,
-  auto: false,
+  auto: true,
+  lastHash: '', // v2.0.4：上一次成功上传内容的指纹，内容没变就不再 PUT
+  failCount: 0, // v2.0.5：连续失败次数，用于自动同步指数退避
 };
 
-function b64(s) {
-  try { return btoa(unescape(encodeURIComponent(s))); } catch (e) { return btoa(s); }
-}
+// v2.0.5：读、写分开设超时。车机走 4G/车机热点时上行（PUT）明显比下行慢，
+// 以前 GET/PUT 共用 20 秒，是「上传其实已落盘、前端却判超时失败」的主要来源。
+const SYNC_GET_TIMEOUT = 30000;   // 拉取远端
+const SYNC_PUT_TIMEOUT = 60000;   // 上传本地
+const SYNC_BACKOFF_BASE = 4000;   // 自动同步基础间隔
+const SYNC_BACKOFF_MAX = 60000;   // 退避上限
 
 function loadSync() {
   const s = loadJSON(LS_SYNC, {});
-  syncState.backend = ['gitee', 'webdav', 'gist'].indexOf(s.backend) >= 0 ? s.backend : 'gitee';
-  syncState.giteeToken = s.giteeToken || '';
-  syncState.giteeId = s.giteeId || '';
-  syncState.wdBase = s.wdBase || 'https://dav.jianguoyun.com/dav/';
-  syncState.wdPath = s.wdPath || ('/' + SYNC_FILENAME);
-  syncState.wdUser = s.wdUser || '';
-  syncState.wdPass = s.wdPass || '';
-  syncState.token = s.token || '';
-  syncState.gistId = s.gistId || '';
   syncState.lastSync = s.lastSync || 0;
-  syncState.auto = !!s.auto;
-  if ($('#sync-gitee-token')) $('#sync-gitee-token').value = syncState.giteeToken;
-  if ($('#sync-wd-base')) $('#sync-wd-base').value = syncState.wdBase;
-  if ($('#sync-wd-path')) $('#sync-wd-path').value = syncState.wdPath;
-  if ($('#sync-wd-user')) $('#sync-wd-user').value = syncState.wdUser;
-  if ($('#sync-wd-pass')) $('#sync-wd-pass').value = syncState.wdPass;
-  if ($('#sync-token')) $('#sync-token').value = syncState.token;
+  syncState.auto = s.auto === undefined ? true : !!s.auto;
+  syncState.lastHash = typeof s.lastHash === 'string' ? s.lastHash : '';
+  syncState.failCount = 0;
   if ($('#sync-auto')) $('#sync-auto').checked = syncState.auto;
   renderSyncUI();
 }
 function saveSync() {
-  saveJSON(LS_SYNC, {
-    backend: syncState.backend, giteeToken: syncState.giteeToken, giteeId: syncState.giteeId,
-    wdBase: syncState.wdBase, wdPath: syncState.wdPath, wdUser: syncState.wdUser, wdPass: syncState.wdPass,
-    token: syncState.token, gistId: syncState.gistId, lastSync: syncState.lastSync, auto: syncState.auto,
-  });
+  saveJSON(LS_SYNC, { lastSync: syncState.lastSync, auto: syncState.auto, lastHash: syncState.lastHash || '' });
 }
 
-// 跨设备稳定标识：统一复用 songKey（source + songmid/id/hash/songId，缺失回退 _uid）
+// 自动同步的下一次间隔：成功即回到基础间隔，失败按 4/8/16/32/60 秒退避
+function nextSyncDelay() {
+  if (syncState.failCount <= 0) return SYNC_BACKOFF_BASE;
+  const d = SYNC_BACKOFF_BASE * Math.pow(2, syncState.failCount);
+  return Math.min(d, SYNC_BACKOFF_MAX);
+}
+
+// 跨设备稳定标识：统一复用 songKey（source + songmid/id/hash/songId，缺失回退内容指纹）
 function stableId(song) {
   return songKey(song);
 }
+// v2.0.4：上传时把 songmid / hash / songId 一并带上。
+// 以前只带 id，本地歌有 songmid 而云端记录没有，两端算出的键不同，
+// 同一条歌会以「本机 songmid 版 + 云端 id 版」两条并存，跨端同步永远对不上。
 function toSyncSong(song) {
   const meta = song.meta || {};
   return {
     name: song.name || '', singer: song.singer || '', albumName: song.albumName || '',
-    id: song.id != null ? song.id : '', source: song.source || 'kw', interval: song.interval || '',
+    id: song.id != null ? song.id : '',
+    songmid: song.songmid != null ? song.songmid : '',
+    hash: song.hash != null ? song.hash : '',
+    songId: song.songId != null ? song.songId : '',
+    source: song.source || 'kw', interval: song.interval || '',
     meta: { picture: meta.picture || meta.pic || song.pic || '' },
   };
 }
@@ -1574,9 +1882,41 @@ function attachSource(song) {
   song._uid = uid();
 }
 function fromSyncSong(s) {
-  const song = { name: s.name, singer: s.singer, albumName: s.albumName, id: s.id, source: s.source, interval: s.interval, meta: s.meta || {} };
+  const song = {
+    name: s.name, singer: s.singer, albumName: s.albumName, id: s.id,
+    songmid: s.songmid || '', hash: s.hash || '', songId: s.songId || '',
+    source: s.source, interval: s.interval, meta: s.meta || {},
+  };
   attachSource(song);
   return song;
+}
+
+// v2.0.4：清掉本地已存在的重复项（旧版本判重缺陷留下的脏数据）；返回是否有改动
+function dedupeById(list) {
+  if (!Array.isArray(list) || list.length < 2) return list || [];
+  const seen = new Set();
+  const out = [];
+  list.forEach((s) => {
+    const k = stableId(s);
+    if (k && seen.has(k)) return;
+    if (k) seen.add(k);
+    out.push(s);
+  });
+  return out;
+}
+function dedupeLocal() {
+  let changed = false;
+  if (Array.isArray(state.favorites)) {
+    const fav = dedupeById(state.favorites);
+    if (fav.length !== state.favorites.length) { state.favorites = fav; changed = true; }
+  }
+  Object.keys(state.playlists || {}).forEach((id) => {
+    const pl = state.playlists[id];
+    if (!pl || !Array.isArray(pl.songs)) return;
+    const songs = dedupeById(pl.songs);
+    if (songs.length !== pl.songs.length) { pl.songs = songs; changed = true; }
+  });
+  return changed;
 }
 
 function buildSyncData() {
@@ -1587,143 +1927,49 @@ function buildSyncData() {
   return { v: 1, updatedAt: Date.now(), favorites: state.favorites.map(toSyncSong), playlists: playlists };
 }
 
-// ---------- WebDAV 后端（坚果云等，国内直连，车机无需翻墙） ----------
-function wdAuth() { return 'Basic ' + b64(syncState.wdUser + ':' + syncState.wdPass); }
-function wdUrl() {
-  const base = syncState.wdBase.replace(/\/+$/, '');
-  const p = syncState.wdPath.indexOf('/') === 0 ? syncState.wdPath : '/' + syncState.wdPath;
-  return base + p;
-}
-
-// 车机 APK：走原生桥（无 CORS、无 URL 长度限制）；Web：走 server.js /api/webdav 代理
-const wdCallbacks = {};
-window.__wdCallbacks = wdCallbacks;
-function bridgeWebdav(method, url, auth, body) {
-  return new Promise((resolve, reject) => {
-    const cbId = 'cb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    wdCallbacks[cbId] = (err, data) => { delete wdCallbacks[cbId]; err ? reject(new Error(err)) : resolve(data); };
-    window.NativeBridge.webdavRequest(method, url, auth, body || '', cbId);
-  });
-}
-
-async function webdavRequest(method, body) {
-  const url = wdUrl();
-  const auth = wdAuth();
-  if (window.NativeBridge && window.NativeBridge.webdavRequest) {
-    const d = await bridgeWebdav(method, url, auth, body || '');
-    return { ok: d.ok, status: d.status, body: d.body, error: d.error };
-  }
-  const r = await fetch('/api/webdav', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method: method, url: url, auth: auth, body: body || '' }),
-  });
-  const d = await r.json();
-  return { ok: d.ok, status: d.status, body: d.body, error: d.error };
-}
-
-// ---------- 统一读写远端 ----------
+// ---------- 统一读写远端（自有服务，token 内置在包里） ----------
 async function readRemote() {
-  if (syncState.backend === 'gitee') {
-    if (!syncState.giteeId) return null;
-    try { const raw = await giteeRead(); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
-  }
-  if (syncState.backend === 'gist') {
-    if (!syncState.gistId) return null;
-    try { const raw = await gistRead(); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
-  }
-  const d = await webdavRequest('GET', '');
-  if (!d.ok) {
-    if (d.status === 404 || d.status === 0) return null; // 文件尚未创建
-    throw new Error(d.error || ('HTTP ' + d.status));
+  const d = await httpJson('GET', CARLX_SYNC_URL, { 'X-Carlx-Token': CARLX_TOKEN }, '', SYNC_GET_TIMEOUT);
+  if (!d || !d.ok) {
+    const code = d ? d.statusCode : 0;
+    if (code === 404 || code === 0) return null; // 云端还没有数据
+    throw new Error((d && d.error) || ('HTTP ' + code));
   }
   try { return d.body ? JSON.parse(d.body) : null; } catch (e) { return null; }
 }
 
 async function writeRemote(content) {
-  if (syncState.backend === 'gitee') {
-    if (!syncState.giteeId) syncState.giteeId = await giteeCreate(content);
-    else await giteeUpdate(content);
-    return;
-  }
-  if (syncState.backend === 'gist') {
-    if (!syncState.gistId) syncState.gistId = await gistCreate(content);
-    else await gistUpdate(content);
-    return;
-  }
-  const d = await webdavRequest('PUT', content);
-  if (!d.ok) throw new Error(d.error || ('HTTP ' + d.status));
+  const d = await httpJson('PUT', CARLX_SYNC_URL, {
+    'Content-Type': 'application/json', 'X-Carlx-Token': CARLX_TOKEN,
+  }, content, SYNC_PUT_TIMEOUT);
+  const j = parseJsonBody(d) || {};
+  if (!d || !d.ok) throw new Error((d && d.error) || ('HTTP ' + (d ? d.statusCode : 0)));
+  if (j.ok === false) throw new Error(j.error || '上传失败');
 }
 
 function syncConfigured() {
-  if (syncState.backend === 'gitee') return !!syncState.giteeToken;
-  if (syncState.backend === 'gist') return !!syncState.token;
-  return !!(syncState.wdBase && syncState.wdUser && syncState.wdPass);
+  return true; // v2.0.3：服务地址与 token 已内置，无需配置
 }
 
-function ghHeaders() {
-  return {
-    'Authorization': 'Bearer ' + syncState.token,
-    'Accept': 'application/vnd.github+json',
-    'Content-Type': 'application/json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
+// v2.0.4：内容指纹（用于判断「本地数据和上次上传的是否完全一致」）
+function hash32(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  return h.toString(16) + ':' + str.length;
 }
-async function gistCreate(content) {
-  const d = await httpJson('POST', GIST_API, ghHeaders(), JSON.stringify({
-    description: '车载音乐多端同步', public: false, files: { [SYNC_FILENAME]: { content: content } },
-  }), 20000);
-  if (!d.ok) throw new Error('创建失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
-  const j = parseJsonBody(d);
-  if (!j || !j.id) throw new Error('创建失败：未返回 ID');
-  return j.id;
-}
-async function gistRead() {
-  const d = await httpJson('GET', GIST_API + '/' + syncState.gistId, ghHeaders(), '', 20000);
-  if (!d.ok) throw new Error('读取失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
-  const j = parseJsonBody(d);
-  const f = j && j.files && j.files[SYNC_FILENAME];
-  return f ? f.content : '';
-}
-async function gistUpdate(content) {
-  const d = await httpJson('PATCH', GIST_API + '/' + syncState.gistId, ghHeaders(),
-    JSON.stringify({ files: { [SYNC_FILENAME]: { content: content } } }), 20000);
-  if (!d.ok) throw new Error('上传失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
-}
-
-// ---------- Gitee Gist 后端（免费、国内直连；token 放 body/query，官方用法） ----------
-async function giteeCreate(content) {
-  const d = await httpJson('POST', GITEE_API, { 'Content-Type': 'application/json' }, JSON.stringify({
-    access_token: syncState.giteeToken,
-    files: { [SYNC_FILENAME]: { content: content } },
-    description: '车载音乐多端同步',
-    public: false, // Gitee Gist 默认私有
-  }), 20000);
-  if (!d.ok) throw new Error('创建失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
-  const j = parseJsonBody(d);
-  if (!j || !j.id) throw new Error('创建失败：' + (j && j.message ? j.message : '未返回 ID'));
-  return j.id;
-}
-async function giteeRead() {
-  const url = GITEE_API + '/' + encodeURIComponent(syncState.giteeId)
-    + '?access_token=' + encodeURIComponent(syncState.giteeToken);
-  const d = await httpJson('GET', url, {}, '', 20000);
-  if (!d.ok) throw new Error('读取失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
-  const j = parseJsonBody(d);
-  const f = j && j.files && j.files[SYNC_FILENAME];
-  return f ? f.content : '';
-}
-async function giteeUpdate(content) {
-  const d = await httpJson('PATCH', GITEE_API + '/' + encodeURIComponent(syncState.giteeId),
-    { 'Content-Type': 'application/json' }, JSON.stringify({
-      access_token: syncState.giteeToken,
-      files: { [SYNC_FILENAME]: { content: content } },
-    }), 20000);
-  if (!d.ok) throw new Error('上传失败 HTTP ' + d.statusCode + (d.error ? ' ' + d.error : ''));
+// 只对实际数据算指纹，排除每次都会变的 updatedAt
+function syncContentHash() {
+  const d = buildSyncData();
+  return hash32(JSON.stringify({ v: d.v, favorites: d.favorites, playlists: d.playlists }));
 }
 
 // 合并远端数据（增量 union，按稳定 id 去重；不传播删除，避免误删）
 function mergeRemote(remote) {
   if (!remote || !Array.isArray(remote.favorites)) return;
+  dedupeLocal(); // v2.0.4：先把本地历史重复项清掉，再合并远端
   const favIds = new Set(state.favorites.map(stableId));
   (remote.favorites || []).forEach((s) => {
     if (s && !favIds.has(stableId(s))) { state.favorites.push(fromSyncSong(s)); favIds.add(stableId(s)); }
@@ -1743,65 +1989,95 @@ function mergeRemote(remote) {
 }
 
 async function syncNow(manual) {
-  if (!SYNC_ENABLED) return; // 公网网页版不提供同步能力
-  // 读取表单
-  const activeBackend = $('#sync-backend-seg button.active');
-  if (activeBackend) syncState.backend = activeBackend.dataset.b;
-  syncState.wdBase = $('#sync-wd-base').value.trim();
-  syncState.wdPath = $('#sync-wd-path').value.trim();
-  syncState.wdUser = $('#sync-wd-user').value.trim();
-  syncState.wdPass = $('#sync-wd-pass').value.trim();
-  if ($('#sync-gitee-token')) syncState.giteeToken = $('#sync-gitee-token').value.trim();
-  if ($('#sync-token')) syncState.token = $('#sync-token').value.trim();
-  syncState.auto = $('#sync-auto').checked;
+  if (!SYNC_ENABLED) return;  // 公网网页版不提供同步能力
+  if (syncRunning) return;    // 并发锁：避免自动同步自激成死循环
+  if ($('#sync-auto')) syncState.auto = $('#sync-auto').checked;
   saveSync();
-
-  if (!syncConfigured()) {
-    if (manual) {
-      toast(syncState.backend === 'gitee' ? '请填写 Gitee 私人令牌'
-        : syncState.backend === 'gist' ? '请填写 GitHub Token' : '请填写坚果云账号/应用密码');
-    }
-    return;
-  }
   const statusEl = $('#sync-status');
-  statusEl.textContent = '同步中…';
+  syncRunning = true;
+  autoSyncMuted = true;
+  if (statusEl) statusEl.textContent = '同步中…';
   try {
     const remote = await readRemote();
     if (remote) mergeRemote(remote);
-    const content = JSON.stringify(buildSyncData());
-    await writeRemote(content);
+    else if (dedupeLocal()) saveData(); // 云端还没有数据时也要清一次本地重复
+    const data = buildSyncData();
+    const content = JSON.stringify(data);
+    // v2.0.4：内容与上次成功上传的一致就不再 PUT。
+    // 以前自动同步每 4 秒无脑上传一次，数据膨胀后单次请求 20 秒级超时，越传越慢形成雪崩。
+    const hash = syncContentHash();
+    if (hash === syncState.lastHash) {
+      syncState.lastSync = Date.now();
+      syncState.failCount = 0;
+      saveSync();
+      renderSyncUI();
+      if (manual) toast('已是最新，无需上传');
+      return;
+    }
+    try {
+      await writeRemote(content);
+    } catch (putErr) {
+      // v2.0.5：PUT 超时/中断不等于没写进去。回读一次核对 updatedAt，
+      // 云端已经是本次内容就按成功处理，不再给用户报「同步失败」。
+      const landed = await confirmRemoteWritten(data.updatedAt);
+      if (!landed) throw putErr;
+      diagLog('SYNC', 'PUT 报错但回读确认已落盘：' + (putErr && putErr.message ? putErr.message : putErr));
+    }
+    syncState.lastHash = hash;
     syncState.lastSync = Date.now();
+    syncState.failCount = 0;
     saveSync();
     renderSyncUI();
     renderPlaylists();
     if (manual) toast('同步完成');
   } catch (e) {
-    statusEl.textContent = '同步失败：' + (e && e.message ? e.message : e);
+    syncState.failCount = Math.min(syncState.failCount + 1, 5);
+    if (statusEl) statusEl.textContent = '同步失败：' + (e && e.message ? e.message : e)
+      + '（' + Math.round(nextSyncDelay() / 1000) + ' 秒后自动重试）';
     if (manual) toast('同步失败：' + (e && e.message ? e.message : e));
+  } finally {
+    syncRunning = false;
+    autoSyncMuted = false;
+    // 只在失败时按退避间隔重排；成功则等下一次数据变化（saveData）再触发，
+    // 避免后台变成「每 4 秒一轮 GET」的常驻轮询。
+    if (syncState.auto && syncState.failCount > 0) scheduleAutoSync();
+  }
+}
+
+// v2.0.5：回读确认——云端记录的 updatedAt 不早于本次提交时间，说明写入已经生效
+async function confirmRemoteWritten(localUpdatedAt) {
+  try {
+    const remote = await readRemote();
+    if (!remote || !remote.updatedAt) return false;
+    return Number(remote.updatedAt) >= Number(localUpdatedAt) - 2000;
+  } catch (e) {
+    return false;
   }
 }
 
 function renderSyncUI() {
   if (!SYNC_ENABLED) return; // 公网网页版不提供同步能力
-  $$('#sync-backend-seg button').forEach((b) => b.classList.toggle('active', b.dataset.b === syncState.backend));
-  const wd = $('#sync-wd-fields');
-  const gist = $('#sync-gist-fields');
-  const gitee = $('#sync-gitee-fields');
-  if (wd) wd.classList.toggle('hidden', syncState.backend !== 'webdav');
-  if (gist) gist.classList.toggle('hidden', syncState.backend !== 'gist');
-  if (gitee) gitee.classList.toggle('hidden', syncState.backend !== 'gitee');
   const el = $('#sync-status');
-  if (!el) return;
-  if (!syncConfigured()) { el.textContent = '未配置：填入账号后点「立即同步」'; return; }
-  if (syncState.lastSync) { el.textContent = '已绑定 · 上次同步 ' + new Date(syncState.lastSync).toLocaleString(); }
-  else { el.textContent = '已配置，点「立即同步」开始'; }
+  if (el) {
+    el.textContent = syncState.lastSync
+      ? '上次同步 ' + new Date(syncState.lastSync).toLocaleString()
+      : '未同步，点「立即同步」上传本机数据';
+  }
+  const sv = $('#sync-service');
+  if (sv && !sv.dataset.checked) {
+    sv.dataset.checked = '1';
+    sv.textContent = '检测中…';
+    httpJson('GET', CARLX_API + '/api/health', {}, '', 8000).then((d) => {
+      sv.textContent = (d && d.statusCode === 200) ? '正常 · ' + CARLX_API : '不可用（检查车机网络）';
+    }).catch(() => { sv.textContent = '不可用（检查车机网络）'; });
+  }
 }
 
 let syncTimer = null;
 function scheduleAutoSync() {
   if (!syncState.auto || !syncConfigured()) return;
   clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => syncNow(false), 4000);
+  syncTimer = setTimeout(() => syncNow(false), nextSyncDelay());
 }
 
 function renderPlaylists() {
@@ -2091,6 +2367,93 @@ function closeModal() {
 }
 
 // =====================================================================
+// 音源测速（v2.0.3）：并发实测每个音源的搜索延迟，自动启用在线的低延迟音源
+// =====================================================================
+const LS_SPEED = 'car_lx_speed';
+const SPEED_TIMEOUT = 8000;   // 单个音源测速超时
+const SPEED_GOOD = 3000;      // 显示为「快」的阈值
+const SPEED_MAX_KEEP = 5000;  // 绝对上限：比这更慢的就不启用了
+let speedState = loadJSON(LS_SPEED, { at: 0, items: {} });
+let speedRunning = false;
+
+function setSpeedStatus(t) {
+  const el = $('#src-speed-status');
+  if (el) el.textContent = t;
+}
+
+function speedTestTargets() {
+  const out = [];
+  LX.getScripts().forEach((sc) => {
+    const src = LX.getSourceList().find((s) => s.scriptId === sc.id && searchActionOf(s));
+    if (src) out.push({ sc: sc, src: src });
+  });
+  return out;
+}
+
+async function measureOneSource(src) {
+  const t0 = Date.now();
+  try {
+    const raw = await Promise.race([
+      LX.invokeRequest(src.scriptId, src.platform, searchActionOf(src), {
+        keyword: '测试', text: '测试', key: '测试', search: '测试', page: 1, limit: 3, type: 'music',
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('超时')), SPEED_TIMEOUT)),
+    ]);
+    const list = normalizeSearchList(raw) || [];
+    return { ms: Date.now() - t0, ok: list.length > 0 };
+  } catch (e) {
+    return { ms: -1, ok: false, error: (e && e.message) || String(e) };
+  }
+}
+
+// 按测速结果重算启用列表：可用且延迟合格的启用，失败或过慢的关掉；
+// 没参与测速（例如不支持搜索）的音源保持原状态，不误伤。
+function applySpeedResult(items) {
+  const okIds = Object.keys(items).filter((k) => items[k].ok);
+  if (!okIds.length) return false;
+  const times = okIds.map((k) => items[k].ms);
+  const best = Math.min.apply(null, times);
+  const threshold = Math.min(Math.max(best * 2, 2500), SPEED_MAX_KEEP);
+  const tested = new Set(Object.keys(items).map(String));
+  const next = new Set();
+  LX.getScripts().forEach((sc) => {
+    const key = String(sc.id);
+    if (!tested.has(key)) { if (isScriptEnabled(sc.id)) next.add(sc.id); return; }
+    const it = items[key];
+    if (it && it.ok && it.ms <= threshold) next.add(sc.id);
+  });
+  if (!next.size) return false; // 一个都不剩就保持原样，避免「全关」导致没声音
+  state.enabledScriptIds = next;
+  saveSettings();
+  return true;
+}
+
+async function testSourceSpeed(silent) {
+  if (speedRunning) return null;
+  const targets = speedTestTargets();
+  if (!targets.length) { setSpeedStatus('没有可测速的音源'); return null; }
+  speedRunning = true;
+  setSpeedStatus('测速中…');
+  const items = {};
+  await Promise.all(targets.map(async (t) => { items[t.sc.id] = await measureOneSource(t.src); }));
+  speedState = { at: Date.now(), items: items };
+  saveJSON(LS_SPEED, speedState);
+  speedRunning = false;
+  const changed = applySpeedResult(items);
+  renderSourceSettings();
+  const okIds = Object.keys(items).filter((k) => items[k].ok);
+  const best = okIds.length ? Math.min.apply(null, okIds.map((k) => items[k].ms)) : 0;
+  const summary = okIds.length
+    ? ('已测 ' + Object.keys(items).length + ' 个 · 可用 ' + okIds.length + ' 个 · 最快 ' + best + 'ms'
+      + (changed ? ' · 已自动启用低延迟音源' : ''))
+    : '全部音源测速失败，保持原有设置';
+  setSpeedStatus(summary);
+  diagLog('SRC', '测速：' + summary);
+  if (!silent) toast(summary);
+  return items;
+}
+
+// =====================================================================
 // 设置视图
 // =====================================================================
 function renderSourceSettings() {
@@ -2130,6 +2493,14 @@ function renderSourceSettings() {
     row.appendChild(name);
     row.appendChild(tag);
     row.appendChild(sw);
+    // v2.0.3：测速结果直接标在音源行上，一眼看出哪个快、哪个挂
+    const hit = speedState && speedState.items ? speedState.items[String(sc.id)] : null;
+    if (hit) {
+      const lat = document.createElement('div');
+      lat.className = 'src-lat' + (hit.ok ? (hit.ms <= SPEED_GOOD ? ' good' : '') : ' bad');
+      lat.textContent = hit.ok ? hit.ms + 'ms' : '失败';
+      row.appendChild(lat);
+    }
     c.appendChild(row);
   });
 }
@@ -2139,10 +2510,9 @@ function setQualityUI(q) {
 }
 
 // =====================================================================
-// 队列持久化（记住进度）
+// 队列持久化（v2.0.3：始终记住进度，不再提供开关）
 // =====================================================================
 function persistQueue() {
-  if (!state.resume) return;
   saveJSON('car_lx_queue', {
     queue: state.queue,
     index: state.currentIndex,
@@ -2151,7 +2521,6 @@ function persistQueue() {
 }
 
 function restoreQueue() {
-  if (!state.resume) return;
   const q = loadJSON('car_lx_queue', null);
   if (!q || !Array.isArray(q.queue) || q.queue.length === 0) return;
   state.queue = q.queue;
@@ -2233,13 +2602,13 @@ function bindEvents() {
   // 位置选择（自动主题用）
   $('#city-select').addEventListener('change', (e) => {
     const name = e.target.value;
-    if (name === '自动定位') {
+    if (name === CITY_AUTO) {
       $('#sun-info').textContent = '正在定位…';
       requestLocation((lat, lng) => {
         if (lat != null) { setPosition(lat, lng); renderCitySelect(); toast('已定位到当前位置'); }
         else { renderCitySelect(); toast('定位失败，自动主题将使用默认北京'); }
       });
-    } else if (name === '自定义…') {
+    } else if (name === CITY_CUSTOM) {
       const v = prompt('输入经纬度（格式：纬度,经度，例如 39.90,116.41）');
       if (v) {
         const parts = v.split(/[,，\s]+/).map(parseFloat).filter((n) => isFinite(n));
@@ -2248,14 +2617,18 @@ function bindEvents() {
       }
       renderCitySelect();
     } else {
-      const preset = CITY_PRESETS.find((c) => c[0] === name);
-      if (preset && preset[1] != null) setPosition(preset[1], preset[2]);
+      const found = findCity(name);
+      if (found && found.city[1] != null) setPosition(found.city[1], found.city[2]);
     }
   });
 
   // 搜索
   $('#btn-search').addEventListener('click', doSearch);
   $('#search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  // v2.0.4：聚焦搜索框时恢复「最近搜索」区。以前只有刚搜完才显示，
+  // 切到别的页面再回来、或重启后点输入框都看不到历史，等于白存。
+  $('#search-input').addEventListener('focus', () => { renderSearchHistory(true); });
+  $('#search-input').addEventListener('click', () => { renderSearchHistory(true); });
 
   // 播放控制
   $('#btn-play').addEventListener('click', () => {
@@ -2299,13 +2672,6 @@ function bindEvents() {
     saveSettings();
   });
 
-  // 记住进度
-  $('#resume-toggle').addEventListener('change', (e) => {
-    state.resume = e.target.checked;
-    saveSettings();
-    if (state.resume) persistQueue();
-  });
-
   // 音质
   $$('#quality-seg button').forEach((b) => {
     b.addEventListener('click', () => {
@@ -2346,55 +2712,49 @@ function bindEvents() {
   // 新建列表
   $('#btn-new-list').addEventListener('click', newPlaylist);
 
-  // 网络代理 / 自检
-  $('#proxy-on').addEventListener('change', (e) => {
-    netState.on = e.target.checked; saveNet(); applyProxy();
-  });
-  $('#proxy-host').addEventListener('change', (e) => {
-    netState.host = e.target.value.trim(); saveNet(); applyProxy();
-  });
-  $('#proxy-port').addEventListener('change', (e) => {
-    netState.port = e.target.value.trim() || '7890'; saveNet(); applyProxy();
-  });
+  // 网络自检（v2.0.3：代理已移除）
   $('#btn-net-diag').addEventListener('click', () => { netDiag(); });
   const btnDiagCopy = $('#btn-diag-copy');
   if (btnDiagCopy) btnDiagCopy.addEventListener('click', () => { diagCopy(); });
   const btnDiagSave = $('#btn-diag-save');
   if (btnDiagSave) btnDiagSave.addEventListener('click', () => { diagSave(); });
+  const btnDiagUpload = $('#btn-diag-upload');
+  if (btnDiagUpload) btnDiagUpload.addEventListener('click', () => { diagUpload(false); });
   diagLog('BOOT', 'v' + APP_VERSION + ' 启动 / 原生桥 ' + (window.NativeBridge ? '可用' : '无') + ' / 在线 ' + (navigator.onLine ? '是' : '否'));
+
+  // 音源测速（v2.0.3）：手动按钮 + 启动后自动跑一次
+  const btnSpeed = $('#btn-source-speed');
+  if (btnSpeed) btnSpeed.addEventListener('click', () => { testSourceSpeed(false); });
+  if (speedState && speedState.at) {
+    setSpeedStatus('上次测速 ' + new Date(speedState.at).toLocaleString());
+  }
+  setTimeout(() => { testSourceSpeed(true); }, 6000);
 
   // 多端同步
   if (SYNC_ENABLED) {
-    $$('#sync-backend-seg button').forEach((b) => {
-      b.addEventListener('click', () => { syncState.backend = b.dataset.b; saveSync(); renderSyncUI(); });
-    });
-    ['#sync-wd-base', '#sync-wd-path', '#sync-wd-user', '#sync-wd-pass'].forEach((sel) => {
-      $(sel).addEventListener('change', () => saveSync());
-    });
     $('#btn-sync-now').addEventListener('click', () => syncNow(true));
     $('#btn-sync-unbind').addEventListener('click', () => {
-      if (!confirm('解除绑定会忘记本机云端 ID（不删除云端数据）。确定？')) return;
-      syncState.gistId = '';
-      syncState.giteeId = '';
+      if (!confirm('清除本机同步记录？云端数据不受影响。')) return;
       syncState.lastSync = 0;
       saveSync();
       renderSyncUI();
-      toast('已解除绑定');
-    });
-    $('#sync-gitee-token').addEventListener('change', (e) => {
-      syncState.giteeToken = e.target.value.trim();
-      saveSync();
-      renderSyncUI();
-    });
-    $('#sync-token').addEventListener('change', (e) => {
-      syncState.token = e.target.value.trim();
-      saveSync();
-      renderSyncUI();
+      toast('已清除同步记录');
     });
     $('#sync-auto').addEventListener('change', (e) => {
       syncState.auto = e.target.checked;
       saveSync();
-      if (syncState.auto && syncConfigured()) scheduleAutoSync();
+      if (syncState.auto) {
+        scheduleAutoSync();
+        // 重新开启时立刻按上次同步时间刷新文案，避免残留「自动同步已关闭」
+        renderSyncUI();
+        toast('已开启自动同步');
+      } else {
+        // v2.0.3 修复：关闭时立即取消已排队的自动同步，避免关掉后仍触发一次上传
+        clearTimeout(syncTimer);
+        const st = $('#sync-status');
+        if (st) st.textContent = '自动同步已关闭（可手动点「立即同步」）';
+        toast('已关闭自动同步');
+      }
     });
   }
 

@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: c1bee0fe32bcc558a94d05805cc22308_dbe6cbd3fb3f11f191f5525400f8a581
+    ReservedCode1: 1JMjLMXCB3C9SsMQRL0fQ1RnQskb1KC5hKipFlvwWDqGL6+WE3kgd2v1rMit//t7iGAEfl7OS+OtDQbCKn3khu6klSbDAkLqnVM+aUn+8iGYZ2Z4/J8vvc02EqMIGOzBSUqJhO1S42PK0f5GJYOwH0uFnqwIeGfwJcDksJZurXrzYt2z1kdR1GT0Y4s=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: c1bee0fe32bcc558a94d05805cc22308_dbe6cbd3fb3f11f191f5525400f8a581
+    ReservedCode2: 1JMjLMXCB3C9SsMQRL0fQ1RnQskb1KC5hKipFlvwWDqGL6+WE3kgd2v1rMit//t7iGAEfl7OS+OtDQbCKn3khu6klSbDAkLqnVM+aUn+8iGYZ2Z4/J8vvc02EqMIGOzBSUqJhO1S42PK0f5GJYOwH0uFnqwIeGfwJcDksJZurXrzYt2z1kdR1GT0Y4s=
+---
+
 # APK 签名密钥说明（重要，务必先读）
 
 本文档说明**签名密钥放在哪里、为什么绝不能上传 GitHub、丢了会怎样、换电脑怎么恢复**。
@@ -134,3 +145,4 @@
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 新 APK 证书与已装版本不一致 | 核对证书 SHA-256；若密钥确已丢失，只能卸载重装 |
 | CI 报「找不到固定签名密钥库，已中止构建」 | 没配 `CARLX_KEYSTORE_B64`，本地也没有 `android/signing/carlx-release.p12` | 配 Secret，或放回本地密钥文件 |
 | `apksigner` 报密码错误 | `CARLX_KEYSTORE_PASS` 配了但值不对 | 清空该 Secret（走默认密码），或填正确密码 |
+*（内容由AI生成，仅供参考）*

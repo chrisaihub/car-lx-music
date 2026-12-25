@@ -1,10 +1,11 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0a0d14" />
   <title>车载音乐</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='88'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -97,15 +98,15 @@
                 <label>音量</label>
                 <input id="volume-slider" type="range" min="0" max="100" value="80" />
               </div>
-              <div class="settings-row">
-                <label>记住进度</label>
-                <div class="switch"><input type="checkbox" id="resume-toggle" checked /><span class="slider"></span></div>
-              </div>
             </div>
 
             <div class="settings-group">
               <div class="settings-title">音源</div>
-              <div class="settings-desc">勾选启用的音源（已简化，仅保留开关）。</div>
+              <div class="settings-desc">勾选启用的音源。测速会实测各音源响应延迟，自动启用在线的低延迟音源。</div>
+              <div class="src-speed">
+                <button id="btn-source-speed" class="ghost">立即测速</button>
+                <span class="speed-txt" id="src-speed-status">未测速</span>
+              </div>
               <div id="source-list"></div>
               <div class="settings-row">
                 <button id="btn-sources-all" class="ghost">全部启用</button>
@@ -114,22 +115,18 @@
             </div>
 
             <div class="settings-group">
-              <div class="settings-title">网络 / 代理（Clash）</div>
-              <div class="settings-desc">车机连手机热点、手机 Clash 开启「允许局域网连接」后，填手机 IP 与端口（默认 7890）。无需在车机装 Clash。</div>
-              <div class="settings-row">
-                <label>启用代理</label>
-                <div class="switch"><input type="checkbox" id="proxy-on" /><span class="slider"></span></div>
-              </div>
-              <div class="settings-row"><label>代理地址</label><input id="proxy-host" class="sync-input" placeholder="192.168.43.1 或服务器 IP" /></div>
-              <div class="settings-row"><label>端口</label><input id="proxy-port" class="sync-input" placeholder="7890" inputmode="numeric" /></div>
+              <div class="settings-title">网络自检</div>
+              <div class="settings-desc">检查联网、音源加载与音源实际搜索是否正常；报告可一键上报云端。</div>
               <div class="settings-row">
                 <label>网络自检</label>
                 <div class="diag-btns">
                   <button id="btn-net-diag" class="ghost">开始检测</button>
+                  <button id="btn-diag-upload" class="ghost">上报报告</button>
                   <button id="btn-diag-copy" class="ghost">复制报告</button>
                   <button id="btn-diag-save" class="ghost">导出报告</button>
                 </div>
               </div>
+              <div class="settings-desc" id="diag-upload-status">未上报（检测完成后会自动上报）</div>
               <div class="settings-desc diag-result" id="net-diag-result">未检测</div>
               <div class="settings-row"><label>调用日志</label>
                 <span class="settings-desc">实时记录原生桥与 HTTP 调用（v2.0.1 诊断）</span>
@@ -141,7 +138,7 @@
               <div class="settings-title">关于 / 更新</div>
               <div class="settings-row">
                 <label>当前版本</label>
-                <span id="app-version" class="settings-value">v2.0.0</span>
+                <span id="app-version" class="settings-value">v2.0.5</span>
               </div>
               <div class="settings-row">
                 <label>上次检查</label>
@@ -164,7 +161,15 @@
                 <label>隐私说明</label>
                 <a class="settings-value" href="privacy.html" target="_blank" rel="noopener">查看</a>
               </div>
-              <div class="settings-desc" id="about-txt">车规级洛雪音乐 · 大屏触控版 v2.0.0</div>
+              <div class="settings-desc" id="about-txt">车规级洛雪音乐 · 大屏触控版 v2.0.5</div>
+
+              <!-- 专属铭牌（v2.0.4 恢复）：2.0.0 时期的定制标识，2.0.3 简化设置页时被一并删掉了 -->
+              <div class="nameplate" id="nameplate">
+                <div class="nameplate-stars">✦ ◆ ✦</div>
+                <div class="nameplate-title">李杰秋专属</div>
+                <div class="nameplate-sub">纯 DIY 定制 · 独一无二 · 仅此一台</div>
+                <div class="nameplate-no">NO. LSJQ-2026-1215 · HANDCRAFTED EDITION</div>
+              </div>
             </div>
           </div>
         </div>

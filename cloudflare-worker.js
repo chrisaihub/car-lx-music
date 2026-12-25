@@ -85,6 +85,18 @@ export default {
       return handleProxy(request, true);
     }
 
+    // ---------- /api/diag：车机诊断报告自动上报（v2.0.2） ----------
+    // 车机上没法导出/复制报告，出问题时由应用直接把诊断报告传到边缘 KV，
+    // 维护侧（Agent）用 token 读回分析，不再靠人肉截图转述。
+    if (path === '/api/diag') {
+      if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+      return handleDiagUpload(request, env);
+    }
+    if (path === '/api/diag/latest' || path === '/api/diag/list' || path.indexOf('/api/diag/') === 0) {
+      if (!diagAuthed(url, env)) return json({ ok: false, error: 'unauthorized' }, 401);
+      return handleDiagRead(url, env);
+    }
+
     return serveStatic(request, url, env);
   },
 };
@@ -303,4 +315,101 @@ function cacheSlice() {
 
 function msg(e) {
   return e && e.message ? e.message : String(e);
+}
+
+/* =====================================================================
+ * 诊断上报（/api/diag）
+ *   存储：KV binding 名 DIAG_KV
+ *     d:<id>      单份报告 JSON，保留 30 天
+ *     d:latest    最新一份报告的 id
+ *     d:index     最近 50 份报告的 id 列表（新 → 旧）
+ *     rl:<ip>     单 IP 每小时上报计数（防刷）
+ *   读取需 token：环境变量 DIAG_TOKEN（建议用 Secret 配置）
+ * ===================================================================== */
+const DIAG_MAX_BODY = 256 * 1024; // 单份报告上限 256KB
+const DIAG_KEEP = 50;             // 索引保留条数
+const DIAG_TTL = 30 * 24 * 3600;  // 30 天
+const DIAG_RATE_LIMIT = 20;       // 单 IP 每小时最多上报次数
+
+async function handleDiagUpload(request, env) {
+  const kv = env && env.DIAG_KV;
+  if (!kv) return json({ ok: false, error: 'DIAG_KV not bound' }, 503);
+
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  try {
+    const rlKey = 'rl:' + ip;
+    const cur = Number(await kv.get(rlKey)) || 0;
+    if (cur >= DIAG_RATE_LIMIT) return json({ ok: false, error: 'rate limited' }, 429);
+    await kv.put(rlKey, String(cur + 1), { expirationTtl: 3600 });
+  } catch (e) { /* 限频失败不阻断上报 */ }
+
+  const text = await request.text();
+  if (!text) return json({ ok: false, error: 'empty body' }, 400);
+  if (text.length > DIAG_MAX_BODY) return json({ ok: false, error: 'body too large' }, 413);
+
+  let payload;
+  try { payload = JSON.parse(text); } catch (e) { return json({ ok: false, error: 'bad json body' }, 400); }
+
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const record = {
+    id: id,
+    at: Date.now(),
+    atText: new Date().toISOString(),
+    ip: ip,
+    version: payload.version || '',
+    ua: payload.ua || '',
+    loadStat: payload.loadStat || null,
+    report: String(payload.report || ''),
+  };
+
+  await kv.put('d:' + id, JSON.stringify(record), { expirationTtl: DIAG_TTL });
+  await kv.put('d:latest', id, { expirationTtl: DIAG_TTL });
+
+  let index = [];
+  try { index = JSON.parse((await kv.get('d:index')) || '[]'); } catch (e) { index = []; }
+  if (!Array.isArray(index)) index = [];
+  index.unshift(id);
+  await kv.put('d:index', JSON.stringify(index.slice(0, DIAG_KEEP)), { expirationTtl: DIAG_TTL });
+
+  return json({ ok: true, id: id, at: record.atText });
+}
+
+function diagAuthed(url, env) {
+  const expect = env && env.DIAG_TOKEN;
+  // 未配置 token 时一律拒绝读取，避免诊断内容（含内网信息）在公网裸奔
+  if (!expect) return false;
+  return url.searchParams.get('token') === String(expect);
+}
+
+async function handleDiagRead(url, env) {
+  const kv = env && env.DIAG_KV;
+  if (!kv) return json({ ok: false, error: 'DIAG_KV not bound' }, 503);
+
+  const path = url.pathname;
+
+  if (path === '/api/diag/latest') {
+    const id = await kv.get('d:latest');
+    if (!id) return json({ ok: false, error: 'no report' }, 404);
+    const raw = await kv.get('d:' + id);
+    if (!raw) return json({ ok: false, error: 'report expired' }, 404);
+    return new Response(raw, {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  }
+
+  if (path === '/api/diag/list') {
+    let index = [];
+    try { index = JSON.parse((await kv.get('d:index')) || '[]'); } catch (e) { index = []; }
+    return json({ ok: true, ids: Array.isArray(index) ? index : [] });
+  }
+
+  const id = path.slice('/api/diag/'.length);
+  if (!id) return json({ ok: false, error: 'missing id' }, 400);
+  const raw = await kv.get('d:' + id);
+  if (!raw) return json({ ok: false, error: 'not found' }, 404);
+  return new Response(raw, {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
 }

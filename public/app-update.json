@@ -1,6 +1,6 @@
 {
-  "version": "2.0.1",
-  "versionCode": 201,
-  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/latest/download/CarLXMusic-android.apk",
-  "changelog": "v2.0.1：修复车机内「连上网却搜不到歌、网络自检卡在检测中」——原生桥 HTTP 回调加固（JS 超时兜底 + catch Throwable 必回调）、网络自检升级为分层诊断（系统信息 / DNS-TCP-TLS 分段探测 / 应用层实测）、新增实时调用日志与报告导出。本版起证书固定，需卸载一次旧版后安装。"
+  "version": "2.0.5",
+  "versionCode": 205,
+  "apkUrl": "https://carlx.chrishub.top/CarLXMusic-android.apk",
+  "changelog": "v2.0.5：把「同步失败」这个老毛病从根上治了——① 拉取与上传分开设超时，读取 30 秒、上传 60 秒（以前统一 20 秒，车机上行走 4G/热点明显慢于下行，经常上传其实已经落盘却被判超时）；② 上传超时不再直接报失败，自动回读云端 updatedAt 核对，确认这次内容已经写进去就按成功处理并刷新「上次同步」时间；③ 自动同步失败后按 4/8/16/32/60 秒指数退避重试，不再每 4 秒硬撞一次把网络拖垮，失败文案会直接写明下次重试倒计时；④ 上传成功后不再后台空转轮询，只在数据真正变化时触发。签名沿用固定证书，可直接覆盖安装，无需卸载。"
 }

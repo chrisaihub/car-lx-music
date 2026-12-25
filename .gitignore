@@ -1,14 +1,24 @@
-# 构建工具与产物（约 1.1GB，CI 或本地首次构建时自动下载）
+# 鏋勫缓宸ュ叿涓庝骇鐗╋紙绾?1.1GB锛孋I 鎴栨湰鍦伴娆℃瀯寤烘椂鑷姩涓嬭浇锛?
 tools/*
 !tools/README.md
+!tools/verify-es5.js
 android/build/
 *.idsig
 
-# 依赖 / 系统文件
+# 渚濊禆 / 绯荤粺鏂囦欢
 node_modules/
 .DS_Store
 Thumbs.db
 *.log
 
-# 固定签名密钥库（本地构建用，不入库；CI 用 Secrets 注入的 Base64）
+# 鍥哄畾绛惧悕瀵嗛挜搴擄紙鏈湴鏋勫缓鐢紝涓嶅叆搴擄紱CI 鐢?Secrets 娉ㄥ叆鐨?Base64锛?
 android/signing/
+
+# 本地构建产物（不入库，发布由 CI 生成 Release asset）
+CarLXMusic-android.apk
+车载音乐.apk
+
+# v2.0.4：临时构建目录与临时包不入库
+android/build-*/
+*.apk.new
+CarLXMusic-android-*.apk

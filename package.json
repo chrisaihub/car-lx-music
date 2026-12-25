@@ -1,13 +1,19 @@
-{
+﻿{
   "name": "car-lx-music",
-  "version": "2.0.0",
-  "description": "车规级洛雪音乐播放器 2.0（车载大屏版，零依赖；新增搜索历史、网易云风格歌词播放页、列表修复与 APK 在线更新）",
+  "version": "2.0.5",
+  "description": "杞﹁绾ф礇闆煶涔愭挱鏀惧櫒 2.0锛堣溅杞藉ぇ灞忕増锛岃繍琛屾湡闆朵緷璧栵紱鑷缓鏈嶅姟鎵胯浇璇婃柇涓婃姤銆佸绔悓姝ャ€丄PK 鍦ㄧ嚎鏇存柊锛涢煶婧愯嚜鍔ㄦ祴閫燂級",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "bundle": "node gen-sources-bundle.js public/sources public/sources-bundle.js",
+    "verify:es": "node tools/verify-es5.js"
   },
   "engines": {
     "node": ">=16"
+  },
+  "devDependencies": {
+    "acorn": "^8.14.0",
+    "esbuild": "^0.28.2"
   },
   "license": "MIT",
   "private": true
