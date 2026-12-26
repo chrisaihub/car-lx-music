@@ -1,21 +1,19 @@
 name: Build APK
 
-# 只在手动触发时构建。
-# 原因：本仓库固定签名密钥（CARLX_KEYSTORE_B64 / CARLX_KEYSTORE_PASS）尚未配置到 Secrets，
-# 若保留 push 触发，每次推代码都会跑出一个必然失败的构建，把提交状态染红。
-# 密钥配好之后，把下面的 push 段取消注释即可恢复自动构建。
+# push 自动构建已恢复：固定签名密钥（CARLX_KEYSTORE_B64 / CARLX_KEYSTORE_PASS）
+# 已于 2026-12-26 配置为仓库 Actions Secrets，构建产物使用固定证书签名。
 on:
   workflow_dispatch:
-  # push:
-  #   branches: [main]
-  #   paths:
-  #     - '.github/workflows/build.yml'
-  #     - 'public/**'
-  #     - 'android/**'
-  #     - 'build-apk.sh'
-  #     - 'gen-sources-bundle.js'
-  #     - 'package.json'
-  #     - 'package-lock.json'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'public/**'
+      - 'android/**'
+      - 'build-apk.sh'
+      - 'gen-sources-bundle.js'
+      - 'package.json'
+      - 'package-lock.json'
 
 permissions:
   contents: write
