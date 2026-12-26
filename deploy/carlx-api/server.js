@@ -790,15 +790,43 @@ function handleManifest(req, res, url, method) {
 }
 
 // ---------- APK 下载 ----------
+// v2.0.9：支持 Range 断点续传。
+// 车机在国内网络拉 435KB 的包，链路抖动时经常中途断流；原实现一律返回 200 +
+// 完整 Content-Length，系统 DownloadManager 无法续传，只能从头重下，
+// 表现为「在线更新下载失败 / 卡在某个百分比」。这里按 RFC 7233 处理单段 Range。
 function handleApk(req, res) {
   let st;
   try { st = fs.statSync(APK_FILE); } catch (e) { return send(res, 404, 'APK 尚未发布'); }
-  res.writeHead(200, {
+  const size = st.size;
+  const base = {
     'Content-Type': 'application/vnd.android.package-archive',
-    'Content-Length': st.size,
     'Content-Disposition': 'attachment; filename="CarLXMusic-android.apk"',
-    'Cache-Control': 'no-store',
-  });
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'public, max-age=300',
+    'Last-Modified': st.mtime.toUTCString(),
+  };
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      let start = m[1] === '' ? null : parseInt(m[1], 10);
+      let end = m[2] === '' ? null : parseInt(m[2], 10);
+      if (start === null) { start = Math.max(0, size - end); end = size - 1; }
+      else if (end === null || end >= size) { end = size - 1; }
+      if (start > end || start >= size) {
+        res.writeHead(416, Object.assign({ 'Content-Range': 'bytes */' + size }, base));
+        return res.end();
+      }
+      res.writeHead(206, Object.assign({
+        'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+        'Content-Length': end - start + 1,
+      }, base));
+      if (req.method === 'HEAD') return res.end();
+      return fs.createReadStream(APK_FILE, { start: start, end: end }).pipe(res);
+    }
+  }
+  res.writeHead(200, Object.assign({ 'Content-Length': size }, base));
+  if (req.method === 'HEAD') return res.end();
   fs.createReadStream(APK_FILE).pipe(res);
 }
 

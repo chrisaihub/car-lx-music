@@ -8,14 +8,16 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const LS_SETTINGS = 'car_lx_settings';
+// v2.0.9：本地设置结构版本。用于「音源开关」一次性迁移（见 loadSettings）
+const SETTINGS_VER = 209;
 const LS_DATA = 'car_lx_data';
 const LS_SEARCH_HISTORY = 'car_lx_search_history';   // v2.0：搜索历史（纯 localStorage）
 const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（歌手-歌名）
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.8';
-const APP_UA = 'CarLXMusic/2.0.8';
+const APP_VERSION = '2.0.9';
+const APP_UA = 'CarLXMusic/2.0.9';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
 const CARLX_TOKEN = 'carlx_9f3d7a1e6b5240c8a7d15e93b6f0247c';
@@ -27,10 +29,10 @@ const UPDATE_MANIFEST_REMOTE = CARLX_API + '/app-update.json';
 const UPDATE_MANIFEST_SOURCES = [CARLX_API + '/app-update.json', 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json'];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
-  version: '2.0.8',
-  versionCode: 208,
+  version: '2.0.9',
+  versionCode: 209,
   apkUrl: CARLX_API + '/CarLXMusic-android.apk',
-  changelog: 'v2.0.8：补齐车机 WebView（Chrome 74）缺失的 ES2021 运行时能力（Promise.any / allSettled / replaceAll / Array.at / findLast / Object.hasOwn / structuredClone 等），修复音源取链阶段 "Promise.any is not a function" 导致的播放失败。',
+  changelog: 'v2.0.9：修复「2.0.0 能听、升级后一直搜不到/播不了」的历史遗留 —— 2.0.4/2.0.5 的测速自动关源把大批音源关闭并写进本地设置，2.0.6 只停用了自动关源却从不恢复。本版升级时一次性把音源开关恢复为全部启用，并把「已启用脚本/来源数」纳入诊断，一眼看出是不是被关了。',
 };
 
 // v2.0.7 音频路由：直链（CDN 可达时最快）↔ 自有域名音频反代（CDN 不可达时兜底）
@@ -48,6 +50,7 @@ const state = {
   lat: null,              // 手动或定位到的纬度（自动主题用）
   lng: null,              // 经度
   enabledScriptIds: null, // null = 全部启用；否则为 Set<number>
+  srcResetFromVer: null,  // v2.0.9：本次启动是否做过音源开关迁移（记录原设置版本）
   queue: [],              // 播放队列
   currentIndex: -1,
   lyrics: [],
@@ -293,6 +296,7 @@ async function boot() {
       $('#sidebar-status').textContent = `${ok} 个音源脚本 · ${all.length} 个来源已就绪`;
     }
     ensureNewScriptsEnabled();
+    reportSourceEnableStat();
     renderSourceSettings();
     renderPlaylists();
     restoreQueue();
@@ -341,7 +345,19 @@ function loadSettings() {
   if (typeof s.lat === 'number') state.lat = s.lat;
   if (typeof s.lng === 'number') state.lng = s.lng;
   if (s.playMode === 'order' || s.playMode === 'single' || s.playMode === 'shuffle') state.playMode = s.playMode;
-  if (Array.isArray(s.enabledScriptIds)) state.enabledScriptIds = new Set(s.enabledScriptIds);
+  // v2.0.9 一次性迁移：恢复被「测速自动关源」关掉的音源。
+  // 背景：v2.0.4/v2.0.5 引入音源测速，applySpeedResult() 按「最快源×2」阈值自动关闭音源，
+  // 并把结果写进 localStorage；弱网或关键词无结果时会把一批本可用的源误判为失效。
+  // v2.0.6 起停用了自动关源，但**从不恢复已经被关掉的源**，ensureNewScriptsEnabled()
+  // 也只补「新增脚本」。于是出现「2.0.0 新装能听 → 升级后一直搜不到、播不了」：
+  // 即使后来修好了运行时（lx.utils / Promise.any），大部分脚本仍停在关闭状态。
+  const settingsVer = typeof s.ver === 'number' ? s.ver : 0;
+  if (settingsVer < SETTINGS_VER) {
+    if (Array.isArray(s.enabledScriptIds)) state.srcResetFromVer = settingsVer;
+    state.enabledScriptIds = null; // 恢复为「全部启用」
+  } else if (Array.isArray(s.enabledScriptIds)) {
+    state.enabledScriptIds = new Set(s.enabledScriptIds);
+  }
   audio.volume = state.volume / 100;
   $('#volume-slider').value = state.volume;
   setQualityUI(state.quality);
@@ -690,6 +706,7 @@ function setPosition(lat, lng) {
 
 function saveSettings() {
   saveJSON(LS_SETTINGS, {
+    ver: SETTINGS_VER,
     quality: state.quality,
     volume: state.volume,
     theme: state.theme,
@@ -761,6 +778,31 @@ function ensureNewScriptsEnabled() {
     if (!state.enabledScriptIds.has(sc.id)) { state.enabledScriptIds.add(sc.id); added++; }
   });
   if (added > 0) { saveSettings(); diagLog('SRC', '已默认启用新增音源脚本 ' + added + ' 个'); }
+}
+
+// v2.0.9：把「启用状态」纳入诊断 —— 加载成功 ≠ 被启用。
+// 之前诊断只看注册来源数（187/233 之类），完全看不出大部分脚本其实被关掉了，
+// 这也是「诊断显示一切正常、实际搜不到歌」的盲区。
+function reportSourceEnableStat() {
+  try {
+    const scripts = LX.getScripts();
+    const allSources = LX.getSourceList();
+    const enabledScripts = scripts.filter((sc) => isScriptEnabled(sc.id)).length;
+    const enabledSources = allSources.filter((s) => isScriptEnabled(s.scriptId)).length;
+    const stat = {
+      scripts: scripts.length, enabledScripts,
+      sources: allSources.length, enabledSources,
+      resetFromVer: state.srcResetFromVer,
+    };
+    state.enableStat = stat;
+    diagLog('SRC', '启用状态 ' + enabledScripts + '/' + scripts.length + ' 个脚本 · '
+      + enabledSources + '/' + allSources.length + ' 个来源'
+      + (state.srcResetFromVer !== null && state.srcResetFromVer !== undefined
+        ? '（设置版本 ' + state.srcResetFromVer + ' 升级，已恢复为全部启用）' : ''));
+    return stat;
+  } catch (e) {
+    return null;
+  }
 }
 
 // =====================================================================
@@ -1767,6 +1809,14 @@ function diagSourceSection() {
   if (!st) { L.push('（LX 运行时未就绪，无法读取音源加载统计）'); return L; }
   L.push('脚本总数: ' + st.total + ' / 执行成功: ' + st.loaded
     + ' / 注册成功: ' + st.registeredScripts + ' / 可用来源: ' + st.sources);
+  const es = state.enableStat || (window.LX && typeof window.LX.getScripts === 'function' ? reportSourceEnableStat() : null);
+  if (es) {
+    L.push('启用状态: 脚本 ' + es.enabledScripts + '/' + es.scripts + ' · 来源 ' + es.enabledSources + '/' + es.sources
+      + (es.enabledScripts < es.scripts ? '   ← 有脚本处于关闭状态，搜不到歌时先看这里（设置→音源→全部启用）' : ''));
+    if (es.resetFromVer !== null && es.resetFromVer !== undefined) {
+      L.push('本版已执行音源开关迁移：原设置版本 ' + es.resetFromVer + ' → 现为全部启用');
+    }
+  }
   if (st.failed.length) {
     L.push('加载失败 ' + st.failed.length + ' 个（多半是老内核不支持新语法）:');
     st.failed.forEach((f) => L.push('  - ' + f.name + ' [' + f.error + '] ' + f.message));

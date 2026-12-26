@@ -11,6 +11,73 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-26] v2.0.9：找到「2.0.0 能听、升级后一直播不了」的真因——音源被历史测速自动关掉了
+
+用户反馈「我之前 2.0.0 版本是可以听的」，此前把问题归到「第三方音源失效」。这条信息推翻了该结论，逐版本比对后定位到真正被忽略的一层。
+
+### 版本比对结果：音源与运行时对 2.0.0 → 2.0.5 完全没变
+
+| 构建 | sources-bundle.js | lx-runtime.js | app.js |
+| --- | --- | --- | --- |
+| 2.0.0（12/19） | `1c10d8f73ade` | `ab1b339c2a19` | `65ad1cc3b761` |
+| 2.0.5（12/25） | `1c10d8f73ade`（**同一份**） | `ab1b339c2a19`（**同一份**） | `1e7deea2dfe8` |
+| 2.0.8 | `04bb34976b86` | `c1d8c1609c8d` | `91d6d347bf8c` |
+
+2.0.0 与 2.0.8 的音源脚本是同一套 46 个（2.0.8 的 47 个只多了 `ChrisHub自建源.js`）。既然包内音源一模一样，「2.0.0 能听、之后不能听」就不可能是音源退化。
+
+### 真因：`applySpeedResult()` 把音源批量关掉并写进 localStorage，之后谁也没再打开
+
+| 版本 | `applySpeedResult` | `testSourceSpeed` | `enabledScriptIds` 自动写入 |
+| --- | --- | --- | --- |
+| 2.0.0 | 0 处（**没有测速功能**） | 0 处 | 无 |
+| 2.0.5 | 2 处（定义 + 调用） | 3 处 | **有，自动关源并持久化** |
+| 2.0.8 | 1 处（仅定义，已不调用） | 3 处 | 无（但不恢复） |
+
+故障链：
+
+1. 2.0.0 全新安装 → `enabledScriptIds = null` → **全部音源启用** → 能搜能播
+2. 2.0.4/2.0.5 新增音源测速，按「最快源 ×2」阈值自动关闭音源，并 `saveSettings()` 写进 localStorage；车机弱网、或关键词暂无结果时，接口通但没结果的源被判成失效
+3. 2.0.6 起停用自动关源（只展示结果），但**从不恢复已经被关掉的源**；`ensureNewScriptsEnabled()` 只补「本次新增脚本」，对已被关闭的老脚本无效
+4. 2.0.7/2.0.8 修好了 `lx.utils` 与 `Promise.any`，脚本"能加载了"，但**能加载 ≠ 被启用** —— 大部分脚本仍停在关闭状态，于是依旧「搜不到、播不了」
+
+这解释了 v2.0.7 车机诊断里「187 个来源可用，实测只有 ChrisHub +25、酷我 +2 有结果」的怪象：注册数是全量，实际参与搜索的只有被启用的少数几个。
+
+### 修复
+
+1. **音源开关一次性迁移**（`SETTINGS_VER = 209`）：从旧设置版本升级上来时，`loadSettings()` 把 `enabledScriptIds` 恢复为 `null`（全部启用），并记录原设置版本号 `srcResetFromVer` 进诊断。本版用户手动关闭的选择不会被重置。
+2. **把「启用状态」纳入诊断**：新增 `reportSourceEnableStat()`，启动日志与诊断报告输出「启用状态: 脚本 x/47 · 来源 y/233」，低于总数时直接提示「有脚本处于关闭状态，搜不到歌时先看这里」。
+3. 版本号 `2.0.8(208)` → `2.0.9(209)`，`APP_UA` 同步。
+
+### 验证
+
+| 项 | 结果 |
+| --- | --- |
+| 开关迁移单测（抽取 `loadSettings` 函数体，vm 实跑） | **5/5 通过**：旧设置(无ver)+仅3个脚本 → 恢复全部启用；旧设置未动过开关 → 保持；新版(ver=209)手动关闭 → 保留用户选择；ver=205 部分启用 → 迁移；新版全部启用 → 保持 |
+| `node --check` 语法 | 通过 |
+| APK 内资源校验 | 18 项全过（版本号 2.0.9 / UA / SETTINGS_VER / 迁移逻辑 / saveSettings 写 ver / reportSourceEnableStat / 启动调用 / 诊断行 / index.html / bundle 47 源 / 7 处 Promise.any / lx-utils / installPolyfills） |
+| 原生壳 `APP_VER` | dex 内已是 `2.0.9`，无 `2.0.8` 残留（首轮构建漏改，与 v2.0.7 同一个坑，已重建） |
+| 签名证书 SHA-256 | `8534856bb2435a724182c18700092b3561899617eba5acab4044e7cced4ef6c8`（与历史一致，可覆盖安装） |
+
+### 产物
+
+- APK：435,172 B，versionCode 209 / versionName 2.0.9
+- SHA256：`57736fa751e8fad50eb61e1e966d96d131abc89b1ed6899fca4bb705beecf6cc`
+- MD5：`43d0862976b4c76347f0f7ce6d322b58`
+- 线上 `/app-update.json`：version 2.0.9 / code 209 / size 435172 / 真实 sha256
+- 线上 APK 完整下载校验：435172 B / 5.46s / 79.6 KB/s / 哈希 PASS
+
+### 顺带记录
+
+- 部署期间 `carlx.chrishub.top` 公网下载一度 0 字节卡死（cloudflared 在 `14:16Z` 报 QUIC `timeout: no recent network activity` 后重连 lax13），链路恢复后重测 79.6 KB/s 正常，非应用侧问题。
+- 备份：远端 `CarLXMusic-android-2.0.8.apk.bak`、`app-update.json.bak-2.0.9pre`；本地 `temp/backup-209/`。
+
+### 回滚
+
+- APK：`cp data/CarLXMusic-android-2.0.8.apk.bak data/CarLXMusic-android.apk`
+- 清单：`cp data/app-update.json.bak-2.0.9pre data/app-update.json`
+- 源码：`temp/backup-209/app.js.bak-208`、`AndroidManifest.xml.bak-208`
+
+
 ## [2026-12-26] v2.0.8：能搜到、点了播不了的第二真因——车机 WebView 缺 ES2021 运行时
 
 v2.0.7 修完「脚本加载即崩」后，加载层从 38/47 提到 46/47，但播放仍可能失败。继续按层排查播放链路，发现**加载层正常、搜索层正常、播放取链层失败**，根因与音源本身无关。

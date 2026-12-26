@@ -1,8 +1,8 @@
 {
-  "version": "2.0.8",
-  "versionCode": 208,
+  "version": "2.0.9",
+  "versionCode": 209,
   "apkUrl": "https://carlx.chrishub.top/CarLXMusic-android.apk",
   "size": 0,
   "sha256": "",
-  "changelog": "v2.0.8：① 修「能搜到但点了播不了」的第二个真因——车机 WebView 是 Chrome 74 内核，缺 Promise.any（Chrome 85+）等 ES2021 API，而音源 bundle 有 7 处取链主路径直接调用 Promise.any，车机上抛「Promise.any is not a function」后被上层吞成「所有API均失败 / 未找到可用fallback链」。本次在 lx-runtime 里补齐 12 项缺失能力（Promise.any、Promise.allSettled、AggregateError、String.replaceAll、Array.at、String.at、Array.findLast/Index、Object.hasOwn、Object.fromEntries、queueMicrotask、structuredClone），全部用 ES5 写法，避免垫片自身在老内核报语法错。② 垫片在「删除全部新 API 的 Chrome74 模拟环境」下 15 项单元测试全部通过，且 47 个音源脚本加载统计与原生环境完全一致（46 成功 / 44 注册 / 233 来源），零回归。③ 版本号、UA、诊断上报统一为 2.0.8，可与 2.0.7 直接覆盖安装（固定签名不变）。"
+  "changelog": "v2.0.9：修「2.0.0 能听、升级后一直搜不到 / 播不了」的历史遗留。核查确认：2.0.0 与 2.0.8 的音源脚本是同一套（46 个，本版 47 个只多了自建源），lx-runtime 在 2.0.0→2.0.5 完全未变——所以不是音源退化，而是 v2.0.4/v2.0.5 新增的音源测速 applySpeedResult() 会按「最快源×2」阈值自动关闭大批音源并写进本地设置，v2.0.6 起只停用了自动关源，却从不恢复已经被关掉的源(ensureNewScriptsEnabled 只补新增脚本)，于是即使后面修好运行时（lx.utils、Promise.any），大部分脚本仍停在关闭状态。本版做一次性迁移：从旧设置版本升级上来时把音源开关恢复为「全部启用」，并把「已启用脚本/来源数」纳入诊断报告与启动日志，以后一眼就能看出是不是被关了。单测 5/5：旧设置恢复全部启用，本版用户手动关闭的选择被尊重。"
 }
