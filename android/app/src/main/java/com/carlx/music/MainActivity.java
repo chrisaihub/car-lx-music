@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
 
     private static final String LOCAL_URL = "file:///android_asset/index.html";
     private static final String PREFS = "carlx_prefs";
-    private static final String APP_VER = "2.0.7";
+    private static final String APP_VER = "2.0.8";
     private static final int REQ_STORAGE = 1;
     private static final int REQ_LOCATION = 2;
     private static final String KEY_PROXY_ON = "proxy_on";

@@ -14,8 +14,8 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.7';
-const APP_UA = 'CarLXMusic/2.0.7';
+const APP_VERSION = '2.0.8';
+const APP_UA = 'CarLXMusic/2.0.8';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
 const CARLX_TOKEN = 'carlx_9f3d7a1e6b5240c8a7d15e93b6f0247c';
@@ -27,10 +27,10 @@ const UPDATE_MANIFEST_REMOTE = CARLX_API + '/app-update.json';
 const UPDATE_MANIFEST_SOURCES = [CARLX_API + '/app-update.json', 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json'];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
-  version: '2.0.7',
-  versionCode: 207,
+  version: '2.0.8',
+  versionCode: 208,
   apkUrl: CARLX_API + '/CarLXMusic-android.apk',
-  changelog: 'v2.0.7：细化播放报错（阶段/原因/已尝试）、播放失败自动换路重试、在线更新版本比较修复。',
+  changelog: 'v2.0.8：补齐车机 WebView（Chrome 74）缺失的 ES2021 运行时能力（Promise.any / allSettled / replaceAll / Array.at / findLast / Object.hasOwn / structuredClone 等），修复音源取链阶段 "Promise.any is not a function" 导致的播放失败。',
 };
 
 // v2.0.7 音频路由：直链（CDN 可达时最快）↔ 自有域名音频反代（CDN 不可达时兜底）

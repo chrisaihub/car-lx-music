@@ -11,6 +11,52 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-26] v2.0.8：能搜到、点了播不了的第二真因——车机 WebView 缺 ES2021 运行时
+
+v2.0.7 修完「脚本加载即崩」后，加载层从 38/47 提到 46/47，但播放仍可能失败。继续按层排查播放链路，发现**加载层正常、搜索层正常、播放取链层失败**，根因与音源本身无关。
+
+### 真因：音源 bundle 里有 7 处取链主路径调用 `Promise.any`，而车机 Chrome 74 没有这个 API
+
+`Promise.any` 是 Chrome 85+ 才有的 API。车机 WebView 固定为 Chrome 74 内核，调用时抛 `TypeError: Promise.any is not a function`；音源脚本内部用 `try/catch` 包住，异常被吞掉后统一改写成「所有API均失败」或「未找到可用fallback链」，最终在界面表现为「无法播放」。
+
+出现位置（`public/sources/` 中 8 个脚本，bundle 内共 7 处调用）：
+
+| 脚本 | 用途 |
+| --- | --- |
+| stellarwave-v4.0.2.js | 音源 API 竞速取链 |
+| 非常刀 v5.js | 后端链竞速取链 |
+| 西瓜聚合.js | 多后端并发取链 |
+| 回避聚合V0.0.1.js | 回退链竞速 |
+| 栖弦Dev1.1.2蛊.js | 平台回退链 |
+| 全豆要-聚合音源-V4.1.js | 竞速取链 |
+| HelloWorld音源(中秋快乐).js | 并发取链 |
+| stellarwave-v0.0.14.js | 并发取链 |
+
+### 修复：`lx-runtime.js` 注入 12 项 ES 运行时垫片
+
+垫片在音源脚本加载前执行，全部用 ES5 写法（避免垫片自身在老内核报语法错）：
+
+`Promise.any`、`Promise.allSettled`、`AggregateError`、`String.prototype.replaceAll`、`Array.prototype.at`、`String.prototype.at`、`Array.prototype.findLast`、`Array.prototype.findLastIndex`、`Object.hasOwn`、`Object.fromEntries`、`queueMicrotask`、`structuredClone`、`globalThis`（兜底）。
+
+垫片结果写入 `window.__LX_POLYFILLS__`，便于诊断上报。
+
+### 验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 垫片单元测试（Chrome74 模拟环境） | **15/15 通过**（Promise.any 竞速/全失败 AggregateError.errors/空数组、allSettled、replaceAll 字符串与函数、Array.at、findLast(Index)、Object.hasOwn、fromEntries、structuredClone、queueMicrotask） |
+| 47 个音源脚本加载统计（删除全部新 API 的模拟环境） | 46 成功 / 44 注册 / 233 来源，**与原生 Node 环境完全一致**（零回归） |
+| 对照：v2.0.6 客户端运行时（无 utils 注入） | 38 成功 / 36 注册 / 188 来源 / 失败 9，与车机诊断 38/36/187/9 吻合，模拟环境可信 |
+| APK 内资源校验 | 12 项全过（版本号、垫片存在、utils 注入、铭牌、bundle 7 处 Promise.any） |
+| 签名 | 证书 SHA-256 `8534856b…ef6c8` 与历史一致，可覆盖安装 |
+
+### 产物
+
+- APK：435,172 B，versionCode 208 / versionName 2.0.8
+- SHA256：`9a792d8c80f1996fdaac930df413833e93285fe59bacaf71f683c278df038886`
+- MD5：`6ba4d6dbe10a3cdac20fba33711d0e19`
+- 线上清单与包完整下载校验：均 PASS
+
 ## [2026-12-26] v2.0.7：不是「音源失效」，是运行时缺能力 + 酷我直链降级
 
 用户反馈「车机仍提示无法播放 / 所有音源均失效，但电脑上洛雪能播同一批音源」，明确不认可粗颗粒度的「音源失效」结论。按其要求把故障拆到可定位的层级，最终找到两个互不相干、但叠加后表现为「全部不能播」的真因。

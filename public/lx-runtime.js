@@ -153,6 +153,174 @@
     }
   }
 
+  // ---------- ES 运行时垫片（v2.0.8） ----------
+  // 车机 WebView 为 Chrome 74 内核，缺少一批 ES2021+ 的 API。
+  // 实测音源 bundle 里有 7 处取链主路径调用 Promise.any（Chrome 85+），
+  // 在车机上直接抛 "Promise.any is not a function"，被上层 catch 后表现为
+  // 「所有 API 均失败 / 未找到可用 fallback 链」——即用户看到的「无法播放」。
+  // 这里把缺失 API 补齐，且必须用 ES5 写法，避免垫片自身在老内核里语法报错。
+  const polyfilled = [];
+  function installPolyfills(globalObj) {
+    function def(obj, key, value) {
+      try {
+        Object.defineProperty(obj, key, { value: value, writable: true, configurable: true, enumerable: false });
+        polyfilled.push(key);
+      } catch (e) {
+        try { obj[key] = value; polyfilled.push(key); } catch (e2) { /* 只读环境，跳过 */ }
+      }
+    }
+
+    if (!globalObj.globalThis) def(globalObj, 'globalThis', globalObj);
+
+    if (!globalObj.AggregateError) {
+      const AggErr = function (errors, message) {
+        const e = new Error(message || 'All promises were rejected');
+        e.name = 'AggregateError';
+        e.errors = Array.prototype.slice.call(errors || []);
+        return e;
+      };
+      def(globalObj, 'AggregateError', AggErr);
+    }
+
+    if (!globalObj.Promise.any) {
+      def(globalObj.Promise, 'any', function (iterable) {
+        return new globalObj.Promise(function (resolve, reject) {
+          let items = [];
+          try { items = Array.prototype.slice.call(iterable); } catch (e) { return reject(e); }
+          const len = items.length;
+          const errors = new Array(len);
+          let remain = len;
+          let settled = false;
+          const failAll = function () {
+            settled = true;
+            const err = new globalObj.AggregateError(errors, 'All promises were rejected');
+            reject(err);
+          };
+          if (!len) { errors.length = 0; return failAll(); }
+          items.forEach(function (p, i) {
+            globalObj.Promise.resolve(p).then(function (v) {
+              if (settled) return;
+              settled = true;
+              resolve(v);
+            }, function (e) {
+              errors[i] = e;
+              remain -= 1;
+              if (remain === 0 && !settled) failAll();
+            });
+          });
+        });
+      });
+    }
+
+    if (!globalObj.Promise.allSettled) {
+      def(globalObj.Promise, 'allSettled', function (iterable) {
+        const items = Array.prototype.slice.call(iterable);
+        return globalObj.Promise.all(items.map(function (p) {
+          return globalObj.Promise.resolve(p).then(function (v) {
+            return { status: 'fulfilled', value: v };
+          }, function (e) {
+            return { status: 'rejected', reason: e };
+          });
+        }));
+      });
+    }
+
+    if (!Array.prototype.at) {
+      def(Array.prototype, 'at', function (index) {
+        const len = this.length >>> 0;
+        let k = Math.trunc(index) || 0;
+        if (k < 0) k += len;
+        if (k < 0 || k >= len) return undefined;
+        return this[k];
+      });
+    }
+
+    if (!String.prototype.at) {
+      def(String.prototype, 'at', function (index) {
+        const str = String(this);
+        const len = str.length;
+        let k = Math.trunc(index) || 0;
+        if (k < 0) k += len;
+        if (k < 0 || k >= len) return undefined;
+        return str.charAt(k);
+      });
+    }
+
+    if (!String.prototype.replaceAll) {
+      def(String.prototype, 'replaceAll', function (search, replacement) {
+        const str = String(this);
+        if (search instanceof RegExp) {
+          if (!search.global) throw new TypeError('replaceAll must be called with a global RegExp');
+          return str.replace(search, replacement);
+        }
+        const needle = String(search);
+        if (needle === '') return str;
+        if (typeof replacement !== 'function') return str.split(needle).join(String(replacement));
+        let out = '';
+        let rest = str;
+        let idx;
+        while ((idx = rest.indexOf(needle)) !== -1) {
+          out += rest.slice(0, idx) + String(replacement(needle, idx, str));
+          rest = rest.slice(idx + needle.length);
+        }
+        return out + rest;
+      });
+    }
+
+    if (!Object.hasOwn) {
+      def(Object, 'hasOwn', function (obj, prop) {
+        return Object.prototype.hasOwnProperty.call(obj, prop);
+      });
+    }
+
+    if (!Array.prototype.findLast) {
+      def(Array.prototype, 'findLast', function (fn, thisArg) {
+        for (let i = this.length - 1; i >= 0; i -= 1) {
+          if (fn.call(thisArg, this[i], i, this)) return this[i];
+        }
+        return undefined;
+      });
+    }
+
+    if (!Array.prototype.findLastIndex) {
+      def(Array.prototype, 'findLastIndex', function (fn, thisArg) {
+        for (let i = this.length - 1; i >= 0; i -= 1) {
+          if (fn.call(thisArg, this[i], i, this)) return i;
+        }
+        return -1;
+      });
+    }
+
+    if (!Object.fromEntries) {
+      def(Object, 'fromEntries', function (entries) {
+        const out = {};
+        Array.prototype.slice.call(entries).forEach(function (pair) {
+          out[pair[0]] = pair[1];
+        });
+        return out;
+      });
+    }
+
+    if (!globalObj.queueMicrotask) {
+      def(globalObj, 'queueMicrotask', function (fn) {
+        globalObj.Promise.resolve().then(fn);
+      });
+    }
+
+    if (!globalObj.structuredClone) {
+      def(globalObj, 'structuredClone', function (value) {
+        if (value === undefined) return undefined;
+        return JSON.parse(JSON.stringify(value));
+      });
+    }
+
+    globalObj.__LX_POLYFILLS__ = polyfilled.slice();
+    return polyfilled;
+  }
+
+  const realGlobal = (typeof window !== 'undefined' ? window : (typeof global !== 'undefined' ? global : global));
+  installPolyfills(realGlobal);
+
   // ---------- 按脚本实例化 lx 对象 ----------
   // v2.0.7：补齐桌面版运行时才有的 utils / currentScriptInfo。
   // 车机诊断显示 9 个脚本一加载就崩，报 `Cannot read property 'crypto'/'buffer'/'name' of undefined`，
