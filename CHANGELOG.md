@@ -2,14 +2,82 @@
 AIGC:
     Label: "1"
     ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: c1bee0fe32bcc558a94d05805cc22308_2fb05c5900d611f29b6352540072b1e8
-    ReservedCode1: sYXtTKHC6E7w5k2uRWnYZhAhOpdE3p9LJy8Pr0UfDfjpXw8Xc9xGvHFYQKEYFWVJFM60TMvko1XBBOOqtz2D0O5Mmo74gckG+QDVJL0dRLpVvwIPB0c9wcp4Fx5jpqlCqDdIDwhFt4rmW5VuXo55NOAr9gxbaPi1KLHm9zDwcnuvwjtKtdlVexW3pFY=
+    ProduceID: c1bee0fe32bcc558a94d05805cc22308_5f4c8424013a11f29b6352540072b1e8
+    ReservedCode1: K8rszqg2PCEybdymQT+7MrZxcuoonM6CzeotvIxNi16FaJJ8ne1zeXW3fv0s6vCdQD+hrtJO76vcK8S2r3wxkewkldn6ksXAn7J5nKB8+N/5rEQfiLmVis+OoSXjkStCgDAIqje+U5lPgoVdUF67p81NkG/n5Y/66HTJRr8pUz13eAEN7b/oNJfrKPg=
     ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: c1bee0fe32bcc558a94d05805cc22308_2fb05c5900d611f29b6352540072b1e8
-    ReservedCode2: sYXtTKHC6E7w5k2uRWnYZhAhOpdE3p9LJy8Pr0UfDfjpXw8Xc9xGvHFYQKEYFWVJFM60TMvko1XBBOOqtz2D0O5Mmo74gckG+QDVJL0dRLpVvwIPB0c9wcp4Fx5jpqlCqDdIDwhFt4rmW5VuXo55NOAr9gxbaPi1KLHm9zDwcnuvwjtKtdlVexW3pFY=
+    PropagateID: c1bee0fe32bcc558a94d05805cc22308_5f4c8424013a11f29b6352540072b1e8
+    ReservedCode2: K8rszqg2PCEybdymQT+7MrZxcuoonM6CzeotvIxNi16FaJJ8ne1zeXW3fv0s6vCdQD+hrtJO76vcK8S2r3wxkewkldn6ksXAn7J5nKB8+N/5rEQfiLmVis+OoSXjkStCgDAIqje+U5lPgoVdUF67p81NkG/n5Y/66HTJRr8pUz13eAEN7b/oNJfrKPg=
 ---
 
+
+
 # CHANGELOG
+
+## [2026-12-27] v2.0.10：找到「网页/模拟器能播、车机播不了」的共因——每个音源脚本都在执行前就崩了
+
+用户明确反馈「模拟器上或者网页上都能正常播放，就是到车里不行」。拉取线上诊断后发现：**网页版（QQBrowser/Chrome 146）、模拟器（vivo V2366GA / Android 15 / Chrome 110）两份报告的结论完全一致**，并不是车机独有：
+
+```
+脚本总数: 47 / 执行成功: 0 / 注册成功: 0 / 可用来源: 0
+加载失败: 无
+执行成功但未注册任何来源 20 个：ChrisHub自建源.js | HYWmusic_... | HelloWorld音源...
+启用状态: 脚本 47/47 · 来源 0/0
+```
+
+「执行成功 0」而「加载失败 无」是自相矛盾的，说明异常根本不在 `loadScript` 内部的 try 里。
+
+### 真因：`scope.name = ...` 每次都在 try 之外抛 TypeError
+
+`lx-runtime.js` 为每个音源脚本建独立作用域：
+
+```js
+const scope = Object.create(realGlobal);   // realGlobal === window
+scope.name = scriptInfo.name || name;      // ← 这里
+```
+
+`window.name` 是 Window 上的**访问器属性**，其 setter 内部要求 `this` 是真正的 Window 实例。对以 window 为原型的派生对象赋值时，原型链上的 setter 被调用、`this` 却是 `scope`，于是抛：
+
+```
+TypeError: Illegal invocation
+```
+
+这行位于 `loadScript` 的 `try` 之前，异常直接冒泡到 `app.js` 的 `catch (e) { console.error('加载音源失败', ...) }` —— **只进浏览器控制台，不进 `loadStat.failed`**。所以诊断永远显示「失败 无、来源 0」，把真因完整掩盖了。
+
+Node 里模拟时 `window` 是普通对象、没有这个访问器，因此本地一直「46 成功 / 44 注册」，线下验证全绿却与真机不符。
+
+### 最小复现（真浏览器实测）
+
+```
+A 赋值 name        -> 抛错 TypeError: Illegal invocation
+B defineProperty   -> 成功 name=demo-script
+赋值 lx/env/global/process/Buffer/require -> 均正常
+```
+
+只有 `name` 一个属性有问题，其余赋值无害——因此修复面很小。
+
+### 修复内容
+
+| 文件 | 改动 |
+|---|---|
+| `public/lx-runtime.js` | scope 的所有自有属性改用 `Object.defineProperty` 创建，绕开原型链访问器；`window.lx` 的临时替换同样改为 `defineProperty`，并在 `finally` 按原属性描述符还原（宿主注入访问器时也不会再炸） |
+| `public/app.js` | 新增 `state.appLoadErrors`，把宿主层（`loadScript` 之外）的异常写入诊断报告；诊断新增「宿主层加载异常」段 |
+| `deploy/carlx-api/server.js` | 酷我→网易云同曲映射候选数 10 → 30（前 10 条常全是翻唱），失败信息带上候选条数，便于区分「搜索无结果」与「有结果但歌手对不上」 |
+| 版本号 | `AndroidManifest` 210 / 2.0.10、`MainActivity.APP_VER`、`index.html`、`app.js` 同步 |
+
+`SETTINGS_VER` 保持 209 不动：v2.0.9 已做过一次「音源开关恢复全部启用」迁移，本版不应再重置用户手动关闭的选择。
+
+### 影响范围
+
+v2.0.7 引入 per-script scope 起，**所有真实浏览器环境**（网页、模拟器、车机）都是 0 可用来源。历史诊断里 2.0.5 时代的「46/38/36/187」是引入该逻辑之前的数字。
+
+### 产物与验证
+
+- APK：`435,172 B` / versionCode 210 / versionName 2.0.10 / SHA256 `9c30e27f960b529b6910196ee45c2948dc454a49170c68a7374e8528b8403163` / MD5 `7059e72694d4df3c405fe6f3898cfea6`
+- 签名证书 SHA-256：`8534856bb2435a724182c18700092b3561899617eba5acab4044e7cced4ef6c8`（与固定签名一致，可直接覆盖安装）
+- APK 内资源校验：`app.js` 含 `APP_VERSION = '2.0.10'` 与 `appLoadErrors`、`lx-runtime.js` 含 defineProperty 修复、`index.html` 为 v2.0.10、`sources-bundle.js` 47 条
+- 清单：`aapt2 dump badging` → `versionCode='210' versionName='2.0.10'`
+- 线上：完整下载 435172 B / 2.46s / 哈希匹配；`Range: bytes=100000-100999` → `HTTP 206`、`Content-Range: bytes 100000-100999/435172`
+- 服务端：`docker restart carlx-api` 后容器 Up
 
 ## [2026-12-26] v2.0.9：找到「2.0.0 能听、升级后一直播不了」的真因——音源被历史测速自动关掉了
 
@@ -273,4 +341,5 @@ CI 产物核验（run 51871707841）：
 - 撤销自动构建：把 `.github/workflows/build.yml` 中 `push:` 段重新注释，仅保留 `workflow_dispatch`。
 - 撤销 Secrets：仓库 Settings → Secrets and variables → Actions 删除 `CARLX_KEYSTORE_B64`、`CARLX_KEYSTORE_PASS`。
 - 文件级回滚：`git revert e14ed2b`（本地）/ `git revert 8ad0626c`（远端提交对象）。
+*（内容由AI生成，仅供参考）*
 *（内容由AI生成，仅供参考）*

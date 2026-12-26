@@ -260,9 +260,12 @@ async function kuwoUrl(id, name, singer) {
     const rr = await neteaseUrl(cachedMap.nid);
     if (rr.ok) return { ok: true, url: rr.url, via: 'netease-map-cache', mapped: cachedMap };
   }
-  const s = await neteaseSearch((name + ' ' + (singer || '')).trim(), 1, 10);
+  const s = await neteaseSearch((name + ' ' + (singer || '')).trim(), 1, 30);
   const pick = pickBestNetease(s.list, name, singer);
-  if (!pick) return { ok: false, error: '酷我直链已降级，网易云未找到同一首歌' };
+  if (!pick) {
+    // v2.0.10：带上候选条数，便于区分「网易云搜索没结果」与「有结果但歌手/歌名对不上」
+    return { ok: false, error: '酷我直链已降级，网易云未找到同一首歌（候选 ' + (s.list ? s.list.length : 0) + ' 条）' };
+  }
   const rr = await neteaseUrl(pick.id);
   if (!rr.ok) return { ok: false, error: '同曲改走网易云失败：' + (rr.error || '无直链') };
   KUWO_MAP_CACHE.set(key, { nid: pick.id, at: Date.now(), name: pick.name, singer: pick.singer });

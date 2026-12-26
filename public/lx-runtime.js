@@ -405,32 +405,47 @@
     //   - 拥有自己的 lx（send/on/request 已按脚本闭包绑定，异步回调也能正确归属）
     //   - 其余全局（console/crypto/JSON/setTimeout/document 等）通过原型链回落到真实全局
     const scope = Object.create(realGlobal);
-    scope.lx = scriptLx;
-    scope.env = 'browser';
+    // v2.0.10 修复（关键）：scope 以 window 为原型，直接 `scope.name = ...` 会命中
+    // Window 原型上的 name 访问器 setter（其内部要求 this 是真正的 Window 实例），
+    // 抛 TypeError: Illegal invocation。该异常发生在 try 之前，不会被 loadStat.failed
+    // 记录，于是表现为「脚本 47 / 执行成功 0 / 失败 0 / 可用来源 0」——网页、模拟器、
+    // 车机全平台一致失效。统一改用 defineProperty 创建自有数据属性，绕开原型链访问器。
+    function own(obj, key, val) {
+      Object.defineProperty(obj, key, {
+        value: val, writable: true, enumerable: true, configurable: true,
+      });
+    }
+    own(scope, 'lx', scriptLx);
+    own(scope, 'env', 'browser');
     // v2.0.7：部分脚本按 Node 习惯访问这些全局，缺失时同样会整脚本抛错
-    scope.global = scope;
-    scope.name = scriptInfo.name || name;
-    scope.process = scope.process || {
+    own(scope, 'global', scope);
+    own(scope, 'name', scriptInfo.name || name);
+    own(scope, 'process', scope.process || {
       env: {}, argv: [], platform: 'browser', version: 'v18.0.0', versions: { node: '18.0.0' },
       nextTick: function (fn) { setTimeout(fn, 0); },
       browser: true,
-    };
+    });
     if (UTILS) {
-      scope.Buffer = scope.Buffer || UTILS.buffer;
-      scope.require = function (mod) {
+      own(scope, 'Buffer', scope.Buffer || UTILS.buffer);
+      own(scope, 'require', function (mod) {
         const m = String(mod || '').toLowerCase();
         if (m === 'crypto') return UTILS.crypto;
         if (m === 'buffer') return UTILS.buffer;
         throw new Error('该音源依赖 Node 模块「' + mod + '」，车机运行时不支持');
-      };
+      });
     }
 
     // 关键：脚本里对裸 `lx` 的引用走真实全局，只有 `globalThis.lx` 才取到我们传的 scope。
     // 因此执行期间把 window.lx 指向本脚本实例，执行完立刻还原宿主 API，
     // 否则脚本拿到的 lx 没有 utils/currentScriptInfo，会直接抛 undefined。
-    const prevLx = realGlobal.lx;
+    const hasOwnLx = Object.prototype.hasOwnProperty.call(realGlobal, 'lx');
+    const prevLxDesc = hasOwnLx ? Object.getOwnPropertyDescriptor(realGlobal, 'lx') : null;
     try {
-      realGlobal.lx = scriptLx;
+      // 同样用 defineProperty：若宿主（如 WebView 原生注入）把 window.lx 定义为访问器，
+      // 直接赋值会抛 Illegal invocation，且异常会污染整个加载批次。
+      Object.defineProperty(realGlobal, 'lx', {
+        value: scriptLx, writable: true, enumerable: false, configurable: true,
+      });
       const fn = new Function('globalThis', 'self', 'window', code);
       fn.call(scope, scope, scope, scope);
       loadStat.ok++;
@@ -442,7 +457,8 @@
       loadStat.failed.push({ name: name, error: errName, message: errMsg });
       console.error('[lx] 脚本加载失败:', name, errName, errMsg);
     } finally {
-      realGlobal.lx = prevLx;
+      if (prevLxDesc) Object.defineProperty(realGlobal, 'lx', prevLxDesc);
+      else if (Object.prototype.hasOwnProperty.call(realGlobal, 'lx')) delete realGlobal.lx;
     }
     return id;
   }

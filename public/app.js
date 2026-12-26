@@ -16,7 +16,7 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.9';
+const APP_VERSION = '2.0.10';
 const APP_UA = 'CarLXMusic/2.0.9';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
@@ -51,6 +51,7 @@ const state = {
   lng: null,              // 经度
   enabledScriptIds: null, // null = 全部启用；否则为 Set<number>
   srcResetFromVer: null,  // v2.0.9：本次启动是否做过音源开关迁移（记录原设置版本）
+  appLoadErrors: [],      // v2.0.10：宿主层（loadScript 之外）抛出的加载异常，此前只 console.error
   queue: [],              // 播放队列
   currentIndex: -1,
   lyrics: [],
@@ -252,7 +253,16 @@ async function boot() {
       // APK 车机环境：音源已内嵌进安装包（file:// 下无法 fetch 本地文件）
       for (const s of window.CAR_LX_SOURCES) {
         try { LX.loadScript(s.name, s.code); ok++; }
-        catch (e) { console.error('加载音源失败', s.name, e); }
+        catch (e) {
+          // v2.0.10：loadScript 内部 try 之外的异常（例如 scope.name 触发 Window 访问器
+          // 抛 Illegal invocation）以前只 console.error，诊断报告因此显示「加载失败 无」，
+          // 把「47 个脚本、执行成功 0」的真因掩盖了。这里必须落进诊断。
+          if (state.appLoadErrors.length < 8) {
+            state.appLoadErrors.push(s.name + ' [' + ((e && e.name) || 'Error') + '] '
+              + ((e && e.message) || String(e)));
+          }
+          console.error('加载音源失败', s.name, e);
+        }
       }
     } else {
       // Web 环境：从服务器拉取音源清单并逐个加载
@@ -267,6 +277,10 @@ async function boot() {
           LX.loadScript(f, code);
           ok++;
         } catch (e) {
+          if (state.appLoadErrors.length < 8) {
+            state.appLoadErrors.push(f + ' [' + ((e && e.name) || 'Error') + '] '
+              + ((e && e.message) || String(e)));
+          }
           console.error('加载音源失败', f, e);
         }
       }
@@ -1826,6 +1840,10 @@ function diagSourceSection() {
   if (st.empty.length) {
     L.push('执行成功但未注册任何来源 ' + st.empty.length + ' 个:');
     st.empty.forEach((n) => L.push('  - ' + n));
+  }
+  if (state.appLoadErrors && state.appLoadErrors.length) {
+    L.push('宿主层加载异常 ' + state.appLoadErrors.length + ' 个（不计入上面的运行时统计，属运行环境兼容问题）:');
+    state.appLoadErrors.forEach((x) => L.push('  - ' + x));
   }
   if (!st.failed.length && !st.empty.length && st.sources === 0) {
     L.push('异常：全部脚本都「成功」但可用来源为 0，请检查 bundle 是否被打入 APK。');

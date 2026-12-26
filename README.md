@@ -1,3 +1,14 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: c1bee0fe32bcc558a94d05805cc22308_618d4815013a11f29b6352540072b1e8
+    ReservedCode1: ZXezLs4BbP1+uFcpu6t3xKDhT3wtjcjD8HTBVTYmdgw7hCYX4B30lHoUsLKeieUR+OYJlCpjI+U+mhEONqpDDZvAEw4vnySNBirillMO0GgFTFCwydEf8nU9wI14ZWEvaUf4777RdT1SGIVIJYY0UmCnjARiJ6/oE1XVxxzVT0WsH169HVhOOOMOBtU=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: c1bee0fe32bcc558a94d05805cc22308_618d4815013a11f29b6352540072b1e8
+    ReservedCode2: ZXezLs4BbP1+uFcpu6t3xKDhT3wtjcjD8HTBVTYmdgw7hCYX4B30lHoUsLKeieUR+OYJlCpjI+U+mhEONqpDDZvAEw4vnySNBirillMO0GgFTFCwydEf8nU9wI14ZWEvaUf4777RdT1SGIVIJYY0UmCnjARiJ6/oE1XVxxzVT0WsH169HVhOOOMOBtU=
+---
+
 # 车载洛雪音乐（Car LX Music）
 
 [![GitHub](https://img.shields.io/badge/GitHub-chrisaihub%2Fcar--lx--music-181717?logo=github)](https://github.com/chrisaihub/car-lx-music)
@@ -55,6 +66,7 @@
 
 | 版本 | APK 大小 | SHA256（前 12 位） | 变更要点 |
 | --- | --- | --- | --- |
+| v2.0.10 | 435,172 B | `9c30e27f960b` | **修复「网页/模拟器能播、车机播不了」的共因**：`scope.name` 赋值命中 Window 访问器，每个音源脚本在执行前抛 `TypeError: Illegal invocation`，且异常落在 try 之外不被统计 —— 表现为「47 脚本 / 执行成功 0 / 失败 0 / 来源 0」。改用 `defineProperty` 建自有属性，并把宿主层异常纳入诊断 |
 | v2.0.9 | 435,172 B | `57736fa751e8` | **修复「2.0.0 能听、升级后播不了」**：历史测速 `applySpeedResult()` 把音源批量关闭并持久化，本版升级时一次性恢复为全部启用；诊断新增「启用脚本/来源数」；服务端 APK 支持 Range 续传 |
 | v2.0.8 | 435,172 B | `9a792d8c80f1` | 补 Chrome74 缺失的 ES2021 运行时（`Promise.any` 等 12 项垫片），修取链阶段 `Promise.any is not a function` |
 | v2.0.7 | 431,076 B | `5fa469c21239` | 注入 `lx.utils`/`currentScriptInfo`（9 个脚本可加载）、酷我占位曲识别、取链分阶段报错、应用内下载安装 |
@@ -347,3 +359,4 @@ v1.1 追加验证：
 ## 🤝 参与贡献
 
 欢迎 Issue / PR：音源适配、车机兼容性反馈、UI 改进都可以。提交前建议本地跑一遍 `node test-e2e.js`。
+*（内容由AI生成，仅供参考）*
