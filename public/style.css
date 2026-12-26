@@ -737,6 +737,17 @@ input[type="range"]::-webkit-slider-thumb {
   z-index: 300; opacity: 0; pointer-events: none; transition: opacity .3s;
 }
 .toast.show { opacity: 1; }
+/* v2.0.7：播放报错细化后文案变长（阶段+原因+已尝试），需要折行并居中显示 */
+.toast.long {
+  max-width: 80vw; white-space: normal; word-break: break-all;
+  text-align: center; line-height: 1.5; font-size: 19px; bottom: 120px;
+}
+/* v2.0.7：设置页「音频路由」下拉 */
+select.settings-select {
+  min-width: 220px; min-height: 52px; padding: 8px 14px;
+  font-size: 19px; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
 
 /* ---------- 滚动条 ---------- */
 ::-webkit-scrollbar { width: 12px; height: 12px; }

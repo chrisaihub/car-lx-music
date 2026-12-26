@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 /* =====================================================================
  * app.js — 车规级洛雪音乐播放器（大屏触控）
@@ -14,8 +14,8 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.5';
-const APP_UA = 'CarLXMusic/2.0.5';
+const APP_VERSION = '2.0.7';
+const APP_UA = 'CarLXMusic/2.0.7';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
 const CARLX_TOKEN = 'carlx_9f3d7a1e6b5240c8a7d15e93b6f0247c';
@@ -27,11 +27,14 @@ const UPDATE_MANIFEST_REMOTE = CARLX_API + '/app-update.json';
 const UPDATE_MANIFEST_SOURCES = [CARLX_API + '/app-update.json', 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json'];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
-  version: '2.0.5',
-  versionCode: 205,
+  version: '2.0.7',
+  versionCode: 207,
   apkUrl: CARLX_API + '/CarLXMusic-android.apk',
-  changelog: 'v2.0.5：修复同步超时误判——拉取/上传分开设超时（30s/60s），上传超时后回读云端确认落盘，失败按指数退避重试。',
+  changelog: 'v2.0.7：细化播放报错（阶段/原因/已尝试）、播放失败自动换路重试、在线更新版本比较修复。',
 };
+
+// v2.0.7 音频路由：直链（CDN 可达时最快）↔ 自有域名音频反代（CDN 不可达时兜底）
+const LS_AUDIO_ROUTE = 'car_lx_audio_route';
 
 const SEARCH_HISTORY_MAX = 20;
 const LYRIC_CACHE_MAX = 200;
@@ -78,7 +81,7 @@ function fmtTime(s) {
 }
 
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, ms) {
   let el = $('#toast');
   if (!el) {
     el = document.createElement('div');
@@ -86,10 +89,14 @@ function toast(msg) {
     el.className = 'toast';
     document.body.appendChild(el);
   }
-  el.textContent = msg;
+  const text = String(msg == null ? '' : msg);
+  el.textContent = text;
+  // v2.0.7：播放类报错信息更长（阶段/原因/已尝试），给足阅读时间并允许折行
+  const long = text.length > 34;
+  if (long) el.classList.add('long'); else el.classList.remove('long');
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => el.classList.remove('show'), Number(ms) || (long ? 5200 : 2200));
 }
 
 function loadJSON(key, fallback) {
@@ -285,6 +292,7 @@ async function boot() {
     } else {
       $('#sidebar-status').textContent = `${ok} 个音源脚本 · ${all.length} 个来源已就绪`;
     }
+    ensureNewScriptsEnabled();
     renderSourceSettings();
     renderPlaylists();
     restoreQueue();
@@ -742,6 +750,19 @@ function isScriptEnabled(scriptId) {
   return state.enabledScriptIds ? state.enabledScriptIds.has(scriptId) : true;
 }
 
+// v2.0.6：新版本随包新增的音源脚本默认启用。
+// 老逻辑下只要用户保存过一次开关（enabledScriptIds 非 null），
+// 之后新增的 scriptId 就不在集合里 —— 新内置音源会被默认关闭，
+// 表现为「更新后还是搜不到歌」。这里在加载完成后把缺失的 id 补进去。
+function ensureNewScriptsEnabled() {
+  if (!state.enabledScriptIds) return; // null = 全部启用，无需处理
+  let added = 0;
+  LX.getScripts().forEach((sc) => {
+    if (!state.enabledScriptIds.has(sc.id)) { state.enabledScriptIds.add(sc.id); added++; }
+  });
+  if (added > 0) { saveSettings(); diagLog('SRC', '已默认启用新增音源脚本 ' + added + ' 个'); }
+}
+
 // =====================================================================
 // 音源（source）相关
 // =====================================================================
@@ -755,17 +776,206 @@ function searchActionOf(src) {
   return null;
 }
 
-async function resolveUrl(song) {
-  const src = LX.findSource(song.__sourceKey);
-  if (!src) throw new Error('音源不存在或已关闭');
-  const url = await LX.invokeRequest(src.scriptId, src.platform, 'musicUrl', {
-    musicInfo: cleanSong(song),
-    type: state.quality,
-  });
-  if (!url || typeof url !== 'string' || !/^https?:/i.test(url)) {
-    throw new Error('未返回有效播放链接');
+// =====================================================================
+// 播放地址解析（v2.0.7 重构：分阶段、可兜底、可解释）
+// ---------------------------------------------------------------------
+// v2.0.6 及以前：一次 LX.invokeRequest 拿直链，失败就 toast「无法播放：xxx」。
+// 实际故障点至少有 5 个不同层面，混在一句报错里根本没法排查：
+//   ① 音源脚本没加载/被关掉（根本没注册处理器）
+//   ② 音源搜索能返回，但 musicUrl 动作接口失效（第三方接口 404/521/域名 NXDOMAIN）
+//   ③ 音源返回了地址，但地址不是 http(s)（脚本内部异常）
+//   ④ 地址是好的，但车机连不上 CDN 域名（DNS / TLS / 运营商拦截）← 最常见且最隐蔽
+//   ⑤ 音频流取到了，但格式/编码不被 Chrome74 解码器支持
+// 现在统一走「候选地址列表」：直链 ↔ 自有域名反代互相兜底，逐条真实试播（等
+// loadedmetadata 而不是只看 audio.play() 有没有抛错），把每次尝试的结论都记进诊断日志。
+// =====================================================================
+
+// 自有域名的音频反代地址（服务端替车机去 CDN 取流，支持 Range/拖动）
+const LX_AUDIO = CARLX_API + '/api/lx/audio';
+
+function songPlatformOf(song) {
+  const meta = (song && song.meta) || {};
+  const p = String(meta.platform || (song && song.platform) || '').toLowerCase();
+  if (p === 'netease' || p === 'neteasecloud' || p === 'wy') return 'netease';
+  if (p === 'kuwo' || p === 'kw') return 'kuwo';
+  return p || 'kuwo';
+}
+
+function songIdOf(song) {
+  const meta = (song && song.meta) || {};
+  const cands = [meta.songId, meta.id, meta.songmid, meta.copyrightId,
+    song && song.songmid, song && song.id, song && song.songId];
+  for (let i = 0; i < cands.length; i++) {
+    const v = cands[i];
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (!s || s === '0' || s === 'undefined' || s === 'null') continue;
+    return s;
   }
-  return url;
+  return '';
+}
+
+// v2.0.7：反代地址带上歌名与歌手。酷我官方直链已降级，服务端要靠「歌名+歌手」
+// 把它映射到网易云同一首再取流；不带这两个参数就只能返回「无可用音源」。
+function proxyAudioUrl(id, platform, song) {
+  let u = LX_AUDIO + '?id=' + encodeURIComponent(id) + '&platform=' + encodeURIComponent(platform || 'kuwo');
+  const name = (song && song.name) || '';
+  const singer = (song && song.singer) || (song && song.artist) || '';
+  if (name) u += '&name=' + encodeURIComponent(name);
+  if (singer) u += '&singer=' + encodeURIComponent(singer);
+  return u;
+}
+
+// 音频路由偏好：auto（自建源走反代、其他源走直链）/ direct / proxy
+function audioRouteMode() {
+  const v = loadJSON(LS_AUDIO_ROUTE, 'auto');
+  return (v === 'direct' || v === 'proxy') ? v : 'auto';
+}
+
+function playErrorText(stage, detail) {
+  return '【' + stage + '】' + (detail || '');
+}
+
+// 取链阶段：把各种失败翻译成人能看懂的一句话
+async function fetchDirectUrl(song, src) {
+  const t0 = Date.now();
+  let url;
+  try {
+    url = await LX.invokeRequest(src.scriptId, src.platform, 'musicUrl', {
+      musicInfo: cleanSong(song),
+      type: state.quality,
+    });
+  } catch (e) {
+    const msg = (e && e.message) || String(e);
+    const ms = Date.now() - t0;
+    if (/超时|timeout/i.test(msg)) {
+      throw { stage: '取链超时', detail: (src.name || '音源') + ' ' + Math.round(ms / 1000) + 's 未响应' };
+    }
+    if (/未注册|no handler|handler/i.test(msg)) {
+      throw { stage: '音源无取链能力', detail: (src.name || '音源') + ' 未注册 musicUrl（脚本可能加载失败）' };
+    }
+    throw { stage: '取链报错', detail: (src.name || '音源') + '：' + msg };
+  }
+  const ms = Date.now() - t0;
+  if (!url || typeof url !== 'string' || !/^https?:/i.test(url)) {
+    throw { stage: '链接无效', detail: (src.name || '音源') + ' 返回的不是 http(s) 地址（' + String(url).slice(0, 40) + '）' };
+  }
+  return { url: url, ms: ms, label: '直链·' + (src.name || '音源') };
+}
+
+/**
+ * 生成候选播放地址列表（按优先级）。
+ * 自建源：反代优先（车机连 CDN 的概率性故障直接被绕过），直链兜底。
+ * 其他源：直链优先（快），反代兜底（只要能拿到酷我/网易 id 就能救回来）。
+ */
+async function buildPlayCandidates(song) {
+  const src = LX.findSource(song.__sourceKey);
+  const platform = songPlatformOf(song);
+  const id = songIdOf(song);
+  const self = isSelfSource(src);
+  const mode = audioRouteMode();
+  const cands = [];
+  const notes = [];   // 取链过程中的失败说明，最终拼进报错
+
+  // 反代候选（需要 id）
+  const proxyCand = (id && (platform === 'kuwo' || platform === 'netease'))
+    ? { url: proxyAudioUrl(id, platform, song), label: '反代·' + platform + '#' + id, kind: 'proxy' }
+    : null;
+
+  const directAllowed = mode !== 'proxy';
+  const proxyAllowed = mode !== 'direct';
+
+
+  // 只有用户显式选择「反代」时才把反代排最前；auto 一律直链优先（直链首字节 0.1s 级，
+  // 反代要走树莓派中转，秒级且受上行带宽限制）。车机连不上 CDN 时直链几秒内报
+  // MEDIA_ERR_NETWORK，再自动换反代即可，不必让所有歌曲都先走慢的那条路。
+  if (mode === 'proxy' && proxyCand && proxyAllowed) cands.push(proxyCand);
+
+  if (directAllowed) {
+    if (src && src.actions.indexOf('musicUrl') >= 0) {
+      try {
+        const r = await fetchDirectUrl(song, src);
+        // 自建源返回的直链本身就是 CDN 地址，与反代同源，去重
+        if (!(proxyCand && r.url === proxyCand.url)) cands.push({ url: r.url, label: r.label, kind: 'direct' });
+      } catch (e) {
+        notes.push(playErrorText(e.stage || '取链失败', e.detail || ''));
+      }
+    } else if (!src) {
+      notes.push(playErrorText('音源未启用', '找不到来源 ' + (song.__sourceKey || '?') + '，可能在设置里被关闭了'));
+    } else {
+      notes.push(playErrorText('音源无取链能力', (src.name || '音源') + ' 没有 musicUrl 动作'));
+    }
+  }
+
+  // 反代兜底（非自建源，或自建源在 proxy 模式下）
+  if (proxyCand && proxyAllowed && cands.every((c) => c.kind !== 'proxy')) cands.push(proxyCand);
+
+  return { cands: cands, notes: notes, platform: platform, id: id, self: self, src: src, mode: mode };
+}
+
+// 真实试播：等 loadedmetadata 才算成功，error 事件按 MEDIA_ERR_* 细分
+function mediaErrorInfo(audioEl, url) {
+  const err = audioEl && audioEl.error;
+  const code = err ? err.code : 0;
+  const host = (function () {
+    const m = /^https?:\/\/([^\/?#]+)/i.exec(String(url || ''));
+    return m ? m[1] : '';
+  })();
+  const suffix = host ? '（' + host + '）' : '';
+  if (code === 1) return { stage: '音频加载被中断', detail: '加载过程中被中止' + suffix };
+  if (code === 2) return { stage: '音频网络错误', detail: '连不上音频服务器' + suffix + '，多为车机 DNS/证书/运营商拦截' };
+  if (code === 3) return { stage: '音频解码失败', detail: '音频数据无法解码' + suffix + '，可能返回了错误页而非音频' };
+  if (code === 4) return { stage: '音频源不可用', detail: '无法加载该地址' + suffix + '（404/跨域/证书/格式不支持）' };
+  return { stage: '音频加载失败', detail: '未知原因' + suffix };
+}
+
+function loadAudioUrl(url, timeoutMs) {
+  const to = timeoutMs || 15000;
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const t0 = Date.now();
+    const cleanup = () => {
+      audio.removeEventListener('loadedmetadata', onMeta);
+      audio.removeEventListener('error', onErr);
+      clearTimeout(timer);
+    };
+    const onMeta = () => {
+      if (done) return;
+      done = true; cleanup();
+      resolve({ ms: Date.now() - t0, duration: isFinite(audio.duration) ? audio.duration : 0 });
+    };
+    const onErr = () => {
+      if (done) return;
+      done = true; cleanup();
+      reject(mediaErrorInfo(audio, url));
+    };
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true; cleanup();
+      reject({ stage: '音频加载超时', detail: Math.round(to / 1000) + 's 内没有开始播放' });
+    }, to);
+    audio.addEventListener('loadedmetadata', onMeta);
+    audio.addEventListener('error', onErr);
+    try {
+      audio.src = url;
+      audio.load();
+    } catch (e) {
+      done = true; cleanup();
+      reject({ stage: '音频地址被拒绝', detail: (e && e.message) || String(e) });
+      return;
+    }
+    // play() 被自动播放策略拦截不算播放失败，metadata 到齐即视为可用
+    try { const p = audio.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  });
+}
+
+async function resolveUrl(song) {
+  const plan = await buildPlayCandidates(song);
+  if (!plan.cands.length) {
+    const reason = plan.notes.length ? plan.notes.join('；') : '没有可用播放地址';
+    throw new Error(playErrorText('无可用播放地址', reason));
+  }
+  return plan.cands[0].url;
 }
 
 async function loadArt(song) {
@@ -805,6 +1015,21 @@ function clearArt() {
 // =====================================================================
 // 搜索
 // =====================================================================
+// v2.0.6：搜索改为「先到先显示」。
+// 车机实测：全部启用时并发上百个音源，旧逻辑必须等最慢的那个超时（最长 25s）才渲染，
+// 即使首选音源 0.5s 就返回了 25 首，用户界面也一直停在「正在搜索…」。
+// 现在：任意音源返回即增量渲染；自建源（ChrisHub）优先起跑；单源 12s 截断；
+//       并发限制 16，避免老内核与原生桥一次性被上百个请求压死。
+const SEARCH_SRC_TIMEOUT = 12000;   // 单个音源搜索超时
+const SEARCH_TOTAL_TIMEOUT = 25000; // 整体兜底超时
+const SEARCH_POOL = 16;             // 并发音源数
+let searchSeq = 0;                  // 搜索序号：新搜索发起后丢弃旧结果
+
+// 自建源判定：走自有后端（carlx.chrishub.top/api/lx），只要有它就能搜到歌
+function isSelfSource(src) {
+  return /chrishub|自建源/i.test(String((src && src.scriptName) || '') + '|' + String((src && src.name) || ''));
+}
+
 async function doSearch() {
   const kw = $('#search-input').value.trim();
   if (!kw) { toast('请输入关键词'); return; }
@@ -821,57 +1046,102 @@ async function doSearch() {
     return;
   }
 
-  const errors = [];
-  const tasks = srcs.map((s) =>
-    LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
-      keyword: kw, text: kw, key: kw, search: kw, page: 1, limit: 25, type: 'music',
-    })
-      .then((raw) => normalizeSearchList(raw).map((item) => ({
-        ...item,
-        _uid: uid(),
-        __sourceKey: s.key,
-        __scriptId: s.scriptId,
-        __sourceName: s.name,
-      })))
-      .catch((e) => {
-        if (errors.length < 3) {
-          const m = e && e.message ? e.message : (typeof e === 'string' ? e : '');
-          if (m) errors.push(m);
-        }
-        return [];
-      })
-  );
+  // 自建源排最前，先起跑先回结果
+  const ordered = srcs.slice().sort((a, b) => (isSelfSource(b) ? 1 : 0) - (isSelfSource(a) ? 1 : 0));
 
-  // v2.0.1：整体保底超时。个别音源脚本自身卡住不返回时，不能让整个搜索无限期停在「正在搜索…」
+  const token = ++searchSeq;
+  const errors = [];
+  const collected = [];
+  const seen = new Set();
+  let rendered = 0;
+  let lastRenderAt = 0;
+  let closed = false;
+
+  // 增量渲染（节流 800ms：既让首个音源的结果尽快出现，又避免频繁重绘把列表滚动位置打乱）
+  function paint(force) {
+    if (closed && !force) return;
+    if (!collected.length) return;
+    const now = Date.now();
+    if (!force && now - lastRenderAt < 800) return;
+    lastRenderAt = now;
+    renderRows(container, collected);
+    rendered++;
+  }
+
+  async function runOne(s) {
+    if (closed || token !== searchSeq) return;
+    try {
+      const raw = await Promise.race([
+        LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
+          keyword: kw, text: kw, key: kw, search: kw, page: 1, limit: 25, type: 'music',
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('单源超时(' + (SEARCH_SRC_TIMEOUT / 1000) + 's)')), SEARCH_SRC_TIMEOUT)),
+      ]);
+      if (closed || token !== searchSeq) return;
+      const items = normalizeSearchList(raw);
+      let added = 0;
+      items.forEach((item) => {
+        const k = (item.name || '') + '|' + (item.singer || '');
+        if (seen.has(k)) return;
+        seen.add(k);
+        collected.push(Object.assign({}, item, {
+          _uid: uid(),
+          __sourceKey: s.key,
+          __scriptId: s.scriptId,
+          __sourceName: s.name,
+        }));
+        added++;
+      });
+      if (added > 0) {
+        diagLog('SRC', '搜索命中：' + s.name + ' +' + added);
+        paint(false);
+      }
+    } catch (e) {
+      const m = e && e.message ? e.message : (typeof e === 'string' ? e : '');
+      if (m && errors.length < 5) errors.push(m);
+    }
+  }
+
+  // 工作池：最多 SEARCH_POOL 个音源同时在跑
+  let cursor = 0;
+  const pool = [];
+  const workerCount = Math.min(SEARCH_POOL, ordered.length);
+  for (let i = 0; i < workerCount; i++) {
+    pool.push((async () => {
+      while (!closed && token === searchSeq) {
+        const idx = cursor++;
+        if (idx >= ordered.length) return;
+        await runOne(ordered[idx]);
+      }
+    })());
+  }
+
   let timedOut = false;
-  const settled = await Promise.race([
-    Promise.all(tasks),
+  await Promise.race([
+    Promise.all(pool),
     new Promise((resolve) => {
-      setTimeout(() => { timedOut = true; resolve(tasks.map(() => [])); }, 25000);
+      setTimeout(() => { timedOut = true; resolve(); }, SEARCH_TOTAL_TIMEOUT);
     }),
   ]);
-  const all = [];
-  settled.forEach((arr) => all.push(...arr));
+  const stale = token !== searchSeq; // 期间用户已发起新搜索，本次结果作废
+  closed = true;
+  if (stale) return;
 
-  // 去重：歌名+歌手
-  const seen = new Set();
-  const results = all.filter((s) => {
-    const k = (s.name || '') + '|' + (s.singer || '');
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-
-  if (results.length === 0) {
+  if (collected.length === 0) {
     const hint = errors.slice(0, 2).join('；');
     container.innerHTML = '<div class="loading">'
-      + (timedOut ? '搜索超时（25s 内音源无响应）' : '未找到相关歌曲')
+      + (timedOut ? '搜索超时（' + (SEARCH_TOTAL_TIMEOUT / 1000) + 's 内音源无响应）' : '未找到相关歌曲')
       + (hint ? '（' + escapeHtml(hint) + '）' : '')
       + '。若一直失败，请到「设置 → 网络自检」检查联网或代理</div>';
     renderSearchHistory(true); // 无结果时展示历史，方便换个词再搜
     return;
   }
-  renderRows(container, results);
+
+  // 全部结束后按累计结果做一次完整渲染（保证去重后的顺序稳定）
+  const finalList = collected;
+  renderRows(container, finalList);
+  diagLog('SRC', '搜索完成：' + kw + ' 共 ' + finalList.length + ' 条，刷新 ' + rendered + ' 次'
+    + (timedOut ? '（整体超时，未等全部音源）' : ''));
 }
 
 // 归一化各音源不同的搜索结果结构：数组 / {list:[]} / {data:[]} 等
@@ -977,24 +1247,68 @@ function playQueue(songs, startIndex) {
 async function loadAndPlay(song) {
   updateNowBar(song);
   markPlayingRow();
+  playTrace = { song: song, at: Date.now(), attempts: [], ok: false };
+  let plan = null;
   try {
-    const url = await resolveUrl(song);
-    audio.src = url;
-    audio.currentTime = state.pendingSeek > 0 ? state.pendingSeek : 0;
-    state.pendingSeek = 0;
-    try {
-      await audio.play();
-    } catch (pe) {
-      // 自动播放被浏览器/车机拦截时，静默等待用户手动点播放
-      $('#btn-play').textContent = '▶';
-    }
+    plan = await buildPlayCandidates(song);
   } catch (e) {
-    toast('无法播放：' + (e && e.message ? e.message : '未知错误'));
+    toast(playErrorText('取链异常', (e && e.message) || String(e)), 6000);
     $('#btn-play').textContent = '▶';
+    loadArt(song);
+    loadLyric(song);
+    return;
   }
+
+  const tried = plan.notes.slice();   // 取链阶段的失败说明
+  for (let i = 0; i < plan.cands.length; i++) {
+    const c = plan.cands[i];
+    try {
+      const r = await loadAudioUrl(c.url, 10000);
+      // 成功：记录并收尾
+      playTrace.ok = true;
+      playTrace.url = c.url;
+      playTrace.route = c.kind;
+      playTrace.attempts.push({ label: c.label, ok: true, ms: r.ms });
+      diagLog('PLAY', '播放成功【' + c.label + '】' + (r.ms) + 'ms'
+        + (r.duration ? ' 时长' + Math.round(r.duration) + 's' : ''));
+      state.pendingSeek = 0;
+      audio.currentTime = 0;
+      try { await audio.play(); } catch (pe) { $('#btn-play').textContent = '▶'; }
+      loadArt(song);
+      loadLyric(song);
+      return;
+    } catch (e) {
+      const stage = (e && e.stage) || '音频加载失败';
+      const detail = (e && e.detail) || (e && e.message) || String(e);
+      tried.push(playErrorText(stage, detail));
+      playTrace.attempts.push({ label: c.label, ok: false, stage: stage, detail: detail });
+      diagLog('PLAY', '播放失败【' + c.label + '】' + stage + '：' + detail);
+      // 音频网络/源不可用 → 自动切到另一种路由再试一次（反代 ↔ 直链）
+      try { audio.pause(); } catch (e2) {}
+      try { audio.removeAttribute('src'); audio.load(); } catch (e3) {}
+    }
+  }
+
+  // 全部候选失败：给出分阶段结论 + 已尝试清单 + 可操作建议
+  $('#btn-play').textContent = '▶';
+  const first = tried[0] || '';
+  const head = tried.length > 1 ? '全部播放途径失败' : '播放失败';
+  let advice = '';
+  if (/音频网络错误|音频源不可用|音频加载超时/.test(tried.join('|'))) {
+    advice = '；建议在设置里把「音频路由」切到反代';
+  } else if (/取链/.test(tried.join('|'))) {
+    advice = '；该音源取链接口已失效，换一首或换音源';
+  }
+  const msg = head + '：' + (first || '未知原因')
+    + (tried.length > 1 ? '｜另一路也失败：' + tried[1] : '') + advice;
+  toast(msg, 8000);
+  diagLog('PLAY', '播放彻底失败 ' + msg);
   loadArt(song);
   loadLyric(song);
 }
+
+// 最近一次播放尝试的完整轨迹（诊断报告直接引用，排查不用再靠猜）
+let playTrace = null;
 
 function updateNowBar(song) {
   $('#np-title').textContent = song.name || '未知歌曲';
@@ -1618,7 +1932,9 @@ function parseJsonBody(d) {
 // ---------- v2.0.3：代理功能整块移除，只保留「网络自检」 ----------
 // ---------- 音源搜索实测：直接打一发真实搜索，看每个音源到底能不能出结果 ----------
 async function diagSourceLive(lines, show) {
-  const srcs = enabledSources().filter((s) => searchActionOf(s)).slice(0, 6);
+  // v2.0.6：自建源优先实测并保证在样本内——它是判断「到底还能不能用」的关键
+  const liveAll = enabledSources().filter((s) => searchActionOf(s));
+  const srcs = liveAll.filter(isSelfSource).concat(liveAll.filter((s) => !isSelfSource(s))).slice(0, 6);
   if (!srcs.length) {
     lines.push('没有启用任何支持搜索的音源，无法实测');
     show();
@@ -1654,6 +1970,85 @@ async function diagSourceLive(lines, show) {
     show();
   }
   return { ok: ok, bad: bad };
+}
+
+// ---------- 音频链路实测（v2.0.7 新增） ----------
+// 搜索通了不等于能播：车机连不上 CDN、TLS 握手失败、返回错误页而不是音频流，
+// 这些在旧版诊断里全都看不到（<audio> 的错误不经过 JS Bridge）。
+// 这里用服务端 /api/lx/probe 取回「上游直链到底通不通」，再用原生桥实测
+// 反代地址能否拉到字节，两路结论合起来就能定位是 CDN 问题还是车机问题。
+async function diagAudioLink(lines, show) {
+  const song = (state.queue && state.queue[state.currentIndex]) || null;
+  const platform = song ? songPlatformOf(song) : 'kuwo';
+  const id = song ? songIdOf(song) : '';
+  const probeId = id || '228908';   // 没有当前歌曲时用固定样本（晴天）
+  // 酷我 rid 需要靠「歌名+歌手」映射到网易云同曲才能取流，诊断样本也带上
+  const probeSong = song || { name: '晴天', singer: '周杰伦' };
+  lines.push('', '── 音频链路实测 ──');
+  lines.push('样本：' + (song ? (song.name || '未命名') + ' / ' + (song.singer || '') : '固定样本 晴天')
+    + '  platform=' + platform + ' id=' + probeId);
+  lines.push('音频路由设置：' + audioRouteMode());
+  show();
+
+  let probeOk = false;
+  let proxyOk = false;
+  let proxyStatus = 0;
+  let proxyCt = '';
+
+  // 1) 服务端探测：上游直链在「树莓派侧」是否可取
+  try {
+    const t0 = Date.now();
+    const d = await httpJson('GET', CARLX_API + '/api/lx/probe?id=' + encodeURIComponent(probeId)
+      + '&platform=' + platform
+      + '&name=' + encodeURIComponent((probeSong && probeSong.name) || '')
+      + '&singer=' + encodeURIComponent((probeSong && probeSong.singer) || ''), {}, '', 25000);
+    const j = parseJsonBody(d) || {};
+    if (j.ok && j.probe) {
+      probeOk = true;
+      lines.push('服务端取直链：成功 ' + (j.probe.host || '') + ' HTTP ' + (j.probe.statusCode || 0)
+        + ' ' + (j.probe.contentType || '') + ' ' + (j.probe.contentRange || j.probe.contentLength || '')
+        + ' (' + (j.probe.ms || 0) + 'ms 探测 / ' + (Date.now() - t0) + 'ms 往返)');
+    } else {
+      lines.push('服务端取直链：失败 [' + (j.stage || 'probe') + '] ' + (j.error || ('HTTP ' + ((d && d.statusCode) || 0))));
+    }
+    diagLog('AUDIO', lines[lines.length - 1]);
+  } catch (e) {
+    lines.push('服务端取直链：请求失败 ' + ((e && e.message) || e));
+  }
+  show();
+
+  // 2) 车机侧实测：反代地址能不能真的拉到音频字节（走原生桥，带 Range）
+  const proxyUrl = proxyAudioUrl(probeId, platform, probeSong);
+  try {
+    const t0 = Date.now();
+    const d = await httpJson('GET', proxyUrl, { Range: 'bytes=0-2047' }, '', 25000);
+    proxyStatus = (d && d.statusCode) || 0;
+    proxyOk = proxyStatus >= 200 && proxyStatus < 400;
+    proxyCt = (d && d.headers && (d.headers['content-type'] || d.headers['Content-Type'])) || '';
+    lines.push('车机取反代音频：' + (proxyOk ? '成功' : '失败') + ' HTTP ' + proxyStatus
+      + (proxyCt ? ' ' + proxyCt : '') + ' (' + (Date.now() - t0) + 'ms)'
+      + (proxyOk ? '' : ' ' + ((d && d.error) || '')));
+    diagLog('AUDIO', lines[lines.length - 1]);
+    if (proxyOk && /octet-stream|json|html/i.test(proxyCt)) {
+      lines.push('⚠ 反代返回的不是音频类型，可能是服务端上游取流失败，需要看服务端日志');
+    }
+  } catch (e) {
+    lines.push('车机取反代音频：异常 ' + ((e && e.message) || e));
+  }
+  show();
+
+  // 3) 最近一次播放的真实轨迹（比任何推测都准）
+  if (playTrace && playTrace.attempts && playTrace.attempts.length) {
+    lines.push('最近一次播放：' + (playTrace.ok ? '成功' : '失败')
+      + '（' + (playTrace.song && playTrace.song.name || '?') + '）');
+    playTrace.attempts.forEach((a) => {
+      lines.push('  · ' + a.label + ' → ' + (a.ok ? '成功 ' + a.ms + 'ms' : (a.stage + '：' + a.detail)));
+    });
+  } else {
+    lines.push('最近一次播放：本次启动后还没有播放过');
+  }
+  show();
+  return { probeOk: probeOk, proxyOk: proxyOk, proxyStatus: proxyStatus, proxyCt: proxyCt };
 }
 
 // ---------- 诊断报告自动上报 ----------
@@ -1759,6 +2154,9 @@ async function netDiag() {
   show();
   const live = await diagSourceLive(lines, show);
 
+  // v2.0.7：搜索通了不代表能播，单独实测音频链路
+  const audioLink = await diagAudioLink(lines, show);
+
   // 4) 结论与下一步提示
   lines.push('', '── 结论 ──');
   if (!window.NativeBridge) {
@@ -1771,13 +2169,27 @@ async function netDiag() {
     : '通用站点全部连通，网络层正常。');
 
   const st = state.loadStat;
+  // v2.0.7：结论分层（加载层 / 搜索层 / 播放层），不再用一句「音源失效」盖住所有情况
   if (st && st.sources === 0) {
-    lines.push('根因指向音源：' + st.total + ' 个音源脚本一个来源都没注册成功，搜索必然 0 结果。');
-    if (st.failed.length) lines.push('其中 ' + st.failed.length + ' 个脚本执行报错，老内核不支持新语法（?. / ??）是最常见原因。');
+    lines.push('【加载层】' + st.total + ' 个音源脚本一个来源都没注册成功，搜索必然 0 结果。');
+    if (st.failed.length) lines.push('  其中 ' + st.failed.length + ' 个脚本执行报错，老内核不支持新语法（?. / ??）或缺少 Node 风格 crypto/Buffer 是最常见原因。');
   } else if (live.ok === 0 && live.bad > 0) {
-    lines.push('音源已正常加载，但实测搜索全部无结果，问题在各音源服务端（接口失效或被墙），不是车机网络。');
+    lines.push('【搜索层】音源脚本已加载（' + (st ? st.sources : '?') + ' 个来源），但实测搜索全部无结果。');
+    lines.push('  这一层失败属于「各音源自己的接口问题」，与车机网络无关；具体是哪些源、报什么错，见上方实测行。');
   } else if (live.ok > 0) {
-    lines.push('实测 ' + live.ok + ' 个音源可正常返回结果，本机搜索链路是通的。');
+    lines.push('【搜索层】实测 ' + live.ok + ' 个音源可正常返回结果，搜索链路是通的。');
+  }
+  if (audioLink) {
+    if (audioLink.probeOk && audioLink.proxyOk) {
+      lines.push('【播放层】上游可取流，车机也能通过自有域名反代拿到音频字节，播放链路正常。');
+    } else if (audioLink.probeOk && !audioLink.proxyOk) {
+      lines.push('【播放层】服务端能取到音频，但车机拉反代失败（HTTP ' + audioLink.proxyStatus + '）。'
+        + '问题在车机到自有域名的这一段，检查代理设置或换网络试试。');
+    } else if (!audioLink.probeOk && audioLink.proxyOk) {
+      lines.push('【播放层】服务端取直链失败，但车机反代有响应——多为该曲目本身无版权/无免费资源，换一首再试。');
+    } else {
+      lines.push('【播放层】服务端取直链与车机反代均失败：先看服务端日志确认酷我/网易是否变更了接口。');
+    }
   }
   lines.push('报告会自动上报云端，维护端可直接读取，无需手动复制或导出。');
   show();
@@ -2395,7 +2807,7 @@ async function measureOneSource(src) {
   try {
     const raw = await Promise.race([
       LX.invokeRequest(src.scriptId, src.platform, searchActionOf(src), {
-        keyword: '测试', text: '测试', key: '测试', search: '测试', page: 1, limit: 3, type: 'music',
+        keyword: '晴天', text: '晴天', key: '晴天', search: '晴天', page: 1, limit: 3, type: 'music',
       }),
       new Promise((_, rej) => setTimeout(() => rej(new Error('超时')), SPEED_TIMEOUT)),
     ]);
@@ -2439,14 +2851,17 @@ async function testSourceSpeed(silent) {
   speedState = { at: Date.now(), items: items };
   saveJSON(LS_SPEED, speedState);
   speedRunning = false;
-  const changed = applySpeedResult(items);
+  // v2.0.6：测速结果只作参考展示，不再自动关闭音源。
+  // 旧逻辑按「最快源×2」的阈值自动关源，车机弱网下会把一批本可用的源关掉；
+  // 关键词无结果时又会把「接口通但暂无结果」误判成源失效，越测越少，
+  // 最终表现为「全部音源测速失败，保持原有设置」，用户彻底搜不到歌。
+  // 音源开关始终交还给用户手动决定。
   renderSourceSettings();
   const okIds = Object.keys(items).filter((k) => items[k].ok);
   const best = okIds.length ? Math.min.apply(null, okIds.map((k) => items[k].ms)) : 0;
   const summary = okIds.length
-    ? ('已测 ' + Object.keys(items).length + ' 个 · 可用 ' + okIds.length + ' 个 · 最快 ' + best + 'ms'
-      + (changed ? ' · 已自动启用低延迟音源' : ''))
-    : '全部音源测速失败，保持原有设置';
+    ? ('已测 ' + Object.keys(items).length + ' 个 · 可用 ' + okIds.length + ' 个 · 最快 ' + best + 'ms · 未改动音源开关')
+    : '全部音源测速失败（多为第三方接口失效，不影响自建源）· 未改动音源开关';
   setSpeedStatus(summary);
   diagLog('SRC', '测速：' + summary);
   if (!silent) toast(summary);
@@ -2843,9 +3258,27 @@ function bindEvents() {
   if (chkBtn) chkBtn.addEventListener('click', () => checkUpdate(false));
   const doUpd = $('#btn-do-update');
   if (doUpd) {
-    doUpd.addEventListener('click', () => {
-      const url = (updateState.info && updateState.info.apkUrl) || UPDATE_FALLBACK.apkUrl;
-      openUpdateUrl(url);
+    doUpd.addEventListener('click', () => downloadAndInstall());
+  }
+
+  // v2.0.7：音频路由选择（车机连不上 CDN 时手动切反代）
+  const routeSel = $('#sel-audio-route');
+  if (routeSel) {
+    routeSel.value = audioRouteMode();
+    const desc = $('#audio-route-desc');
+    const setDesc = (v) => {
+      if (!desc) return;
+      desc.textContent = v === 'proxy'
+        ? '全部音频经自有服务转发：能绕过车机 DNS/证书/CND 限制，但多一跳，首次播放稍慢。'
+        : v === 'direct'
+          ? '直接连音乐站 CDN：速度最快，但车机连不上 CDN 时会提示音频网络错误。'
+          : '自动：自建源走反代，其他音源走直链，一路失败自动换另一路。';
+    };
+    setDesc(routeSel.value);
+    routeSel.addEventListener('change', () => {
+      saveJSON(LS_AUDIO_ROUTE, routeSel.value);
+      setDesc(routeSel.value);
+      toast('音频路由已切换：' + routeSel.options[routeSel.selectedIndex].text);
     });
   }
 
@@ -2857,7 +3290,15 @@ function bindEvents() {
   audio.addEventListener('play', () => setPlayingUI(true));
   audio.addEventListener('pause', () => setPlayingUI(false));
   audio.addEventListener('ended', onAudioEnded);
-  audio.addEventListener('error', () => { toast('音频加载失败，请尝试其他音质或音源'); $('#btn-play').textContent = '▶'; });
+  // v2.0.7：播放期错误按 MEDIA_ERR_* 细分（loadAudioUrl 已处理首帧加载错误，
+  // 这里兜住播放中途掉流的情况，例如车机在网络切换时 CDN 连接被断）
+  audio.addEventListener('error', () => {
+    const info = mediaErrorInfo(audio, audio.currentSrc || audio.src);
+    diagLog('PLAY', '播放中断 ' + info.stage + '：' + info.detail);
+    toast(playErrorText(info.stage, info.detail), 6000);
+    $('#btn-play').textContent = '▶';
+    setPlayingUI(false);
+  });
   audio.addEventListener('timeupdate', () => {
     const cur = audio.currentTime;
     const dur = audio.duration;
@@ -2955,7 +3396,7 @@ function saveUpdate() {
   saveJSON(LS_UPDATE, { lastCheck: updateState.lastCheck, info: updateState.info });
 }
 
-// 版本号 → 可比较数字：1.2.3 → 10203
+// 版本号 → 可比较数字：1.2.3 → 10203（语义化版本专用）
 function versionCodeOf(v) {
   const parts = String(v == null ? '' : v).replace(/^v/i, '').split('.')
     .map((x) => parseInt(x, 10) || 0);
@@ -2963,33 +3404,76 @@ function versionCodeOf(v) {
   return parts[0] * 10000 + parts[1] * 100 + parts[2];
 }
 
+/**
+ * 版本比较（v2.0.7 修复致命 bug）
+ * ---------------------------------------------------------------------
+ * 旧实现：remote.versionCode ? Number(remote.versionCode) : versionCodeOf(remote.version)
+ * 而清单里的 versionCode 是 Android 的整数进位号（2.0.6 → 206），
+ * APP_VERSION 走的是语义化转数字（2.0.5 → 20005）。
+ * 结果 206 > 20005 永远为假 —— 无论远端发什么版本，车机都显示「已是最新版本」，
+ * 这就是点了在线更新却查不到 2.0.6 包的原因（用户只能 U 盘拷）。
+ * 修复：一律先按语义化 version 比较；只有两边版本号缺失时才退回整数 versionCode，
+ *       且整数仅在「同一种编码口径」下比较，绝不跨口径混比。
+ */
 function isNewerVersion(remote) {
   if (!remote) return false;
-  const r = remote.versionCode ? Number(remote.versionCode) : versionCodeOf(remote.version);
-  return r > versionCodeOf(APP_VERSION);
+  const rv = String(remote.version || '').trim();
+  const lv = String(APP_VERSION || '').trim();
+  if (rv) {
+    const rNum = versionCodeOf(rv);
+    const lNum = versionCodeOf(lv);
+    if (rNum > lNum) return true;
+    if (rNum < lNum) return false;
+    // 语义化相等时，若远端 versionCode 明显更大（同一口径，如 206 vs 205），也算更新
+    const rc = Number(remote.versionCode);
+    const lc = Number(String(APP_ANDROID_CODE || '').replace(/\D/g, ''));
+    if (isFinite(rc) && isFinite(lc) && rc > 0 && lc > 0 && rc > lc) return true;
+    return false;
+  }
+  const rc = Number(remote.versionCode);
+  return isFinite(rc) && rc > 0 && rc > androidCodeOfVersion(APP_VERSION);
 }
+
+// 语义化版本 → Android 整数 code（2.0.7 → 207），用于与 manifest.versionCode 同口径比较
+function androidCodeOfVersion(v) {
+  const p = String(v == null ? '' : v).replace(/^v/i, '').split('.')
+    .map((x) => parseInt(x, 10) || 0);
+  while (p.length < 2) p.push(0);
+  // major*100 + minor*10 + patch 近似（2.0.7 → 207），与工程内 versionCode 规则一致
+  return p[0] * 100 + p[1] * 10 + (p[2] || 0);
+}
+const APP_ANDROID_CODE = androidCodeOfVersion(APP_VERSION);
 
 // 拉取更新清单：优先自有域名（国内直连稳定，零成本），再回退 GitHub raw
 // Web：同目录相对路径 → 自有域名 → raw；APK：自有域名 → raw（原生桥走绝对地址）
 async function fetchUpdateManifest() {
   const inApp = !!(window.NativeBridge && window.NativeBridge.httpRequest);
+  const errors = [];
   if (!inApp) {
     try {
       const r = await fetch(UPDATE_MANIFEST + '?t=' + Date.now(), { cache: 'no-store' });
       if (r.ok) {
         const body = await r.json();
-        if (body && body.version) return body;
+        if (body && body.version) return { info: body, source: '同目录', errors: errors };
+      } else {
+        errors.push('同目录 HTTP ' + r.status);
       }
-    } catch (e) { /* 落到自有域名清单 */ }
+    } catch (e) {
+      errors.push('同目录 ' + ((e && e.message) || e));
+    }
   }
   for (const url of UPDATE_MANIFEST_SOURCES) {
+    const short = url.indexOf('raw.githubusercontent') >= 0 ? 'GitHub raw' : '自有服务';
     try {
       const d = await httpJson('GET', url + '?t=' + Date.now(), { 'accept': 'application/json' }, '', 8000);
       const body = parseJsonBody(d);
-      if (body && body.version) return body;
-    } catch (e) { /* 换下一个源 */ }
+      if (body && body.version) return { info: body, source: short, errors: errors };
+      errors.push(short + ' 返回内容无 version（HTTP ' + ((d && d.statusCode) || 0) + '）');
+    } catch (e) {
+      errors.push(short + ' ' + ((e && e.message) || e));
+    }
   }
-  return null;
+  return { info: null, source: '', errors: errors };
 }
 
 function fmtDateTime(ts) {
@@ -3025,18 +3509,55 @@ function openUpdateUrl(url) {
   setTimeout(() => a.remove(), 0);
 }
 
+/**
+ * v2.0.7：下载并安装更新包。
+ * APK 内优先走原生 DownloadManager（后台下载 + 完成后自动拉起安装器），
+ * 只有原生接口缺失时才退回浏览器下载 —— 车机上没有浏览器或找不到文件的情况太常见。
+ */
+async function downloadAndInstall() {
+  const info = updateState.info || {};
+  const url = info.apkUrl || UPDATE_FALLBACK.apkUrl;
+  const ver = info.version || UPDATE_FALLBACK.version;
+  const prog = $('#update-progress');
+  const setP = (t) => { if (prog) prog.textContent = t; };
+  const name = 'CarLXMusic-' + ver + '.apk';
+  setP('准备下载 ' + name + ' …');
+  if (window.NativeBridge && window.NativeBridge.downloadApk) {
+    try {
+      window.NativeBridge.downloadApk(url, name);
+      setP('下载中：' + name + '（通知栏可见，完成后自动弹出安装；若未弹出，到「文件管理 → 下载」里点该 apk）');
+      diagLog('UPD', '应用内下载 ' + ver + ' → ' + url);
+      return;
+    } catch (e) {
+      diagLog('UPD', '应用内下载失败 ' + ((e && e.message) || e));
+      setP('应用内下载失败，改用浏览器：' + ((e && e.message) || e));
+    }
+  }
+  // 兜底：交给系统浏览器/下载器
+  openUpdateUrl(url);
+  setP('已交给系统浏览器下载：' + url);
+  diagLog('UPD', '浏览器下载 ' + ver + ' → ' + url);
+}
+
 async function checkUpdate(silent) {
   const res = $('#update-result');
+  const detail = $('#update-detail');
   const doBtn = $('#btn-do-update');
   if (!silent && res) res.textContent = '正在检查…';
-  let info = null;
+  if (detail) detail.textContent = '';
+  let got = { info: null, source: '', errors: [] };
   try {
-    info = await fetchUpdateManifest();
-  } catch (e) { info = null; }
+    got = await fetchUpdateManifest();
+  } catch (e) {
+    got = { info: null, source: '', errors: [String((e && e.message) || e)] };
+  }
+  const info = got.info;
 
   if (!info) {
-    // 静默检查失败：不打扰用户
-    if (!silent && res) res.textContent = '检查失败：网络不可用，请稍后重试';
+    // 静默检查失败：不打扰用户，但把失败原因留在界面上，方便按提示排查
+    if (res) res.textContent = silent ? '检查失败（可手动重试）' : '检查失败：网络不可用，请稍后重试';
+    if (detail) detail.textContent = got.errors.length ? '失败明细：' + got.errors.join('；') : '';
+    diagLog('UPD', '拉取清单失败：' + (got.errors.join('；') || '未知'));
     return;
   }
 
@@ -3045,14 +3566,27 @@ async function checkUpdate(silent) {
   saveUpdate();
   renderUpdateUI();
 
-  if (isNewerVersion(info)) {
+  const newer = isNewerVersion(info);
+  diagLog('UPD', '清单来源 ' + got.source + ' 远端 v' + info.version + '(code ' + info.versionCode + ')'
+    + ' / 本机 v' + APP_VERSION + ' → ' + (newer ? '有更新' : '已最新'));
+
+  if (newer) {
     if (res) {
       const changelog = String(info.changelog || '优化体验并修复已知问题').trim();
       res.textContent = '发现新版本 v' + info.version + '：' + changelog;
     }
+    if (detail) {
+      const sizeTxt = info.size ? ' · ' + Math.round(Number(info.size) / 1024) + ' KB' : '';
+      detail.textContent = '清单来源：' + got.source + sizeTxt
+        + (info.sha256 ? ' · SHA256 ' + String(info.sha256).slice(0, 12) + '…' : '');
+    }
     if (doBtn) doBtn.classList.remove('hidden');
   } else {
     if (res) res.textContent = '已是最新版本（v' + APP_VERSION + '）';
+    if (detail) {
+      detail.textContent = '远端清单：v' + info.version + '(code ' + info.versionCode + ')'
+        + ' · 来源 ' + got.source + (got.errors.length ? ' · 其他源失败：' + got.errors.join('；') : '');
+    }
     if (doBtn) doBtn.classList.add('hidden');
   }
 }

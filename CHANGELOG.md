@@ -11,6 +11,125 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-26] v2.0.7：不是「音源失效」，是运行时缺能力 + 酷我直链降级
+
+用户反馈「车机仍提示无法播放 / 所有音源均失效，但电脑上洛雪能播同一批音源」，明确不认可粗颗粒度的「音源失效」结论。按其要求把故障拆到可定位的层级，最终找到两个互不相干、但叠加后表现为「全部不能播」的真因。
+
+### 真因一：9 个音源脚本在车机运行时缺 `lx.utils` / `lx.currentScriptInfo`
+
+| 项目 | 车机实测（v2.0.6 诊断 20261226-095727） |
+| --- | --- |
+| 脚本执行 | 47 个中成功 38，失败 9 |
+| 注册来源 | 36 个脚本注册、187 条来源 |
+| 失败信息 | 全部是 `Cannot read property 'crypto'/'buffer'/'name' of undefined` |
+
+失败脚本（lx-music-source V3.0、monster、公众号音源2、小熊猫、废材公社、無名、聚合API接口×2、墨澜）依赖洛雪**桌面版**运行时提供的能力：
+
+- `globalThis.lx.utils.crypto`：`md5` / `aesEncrypt` / `rsaEncrypt` / `randomBytes`
+- `globalThis.lx.utils.buffer`：`from` / `bufToString`
+- `globalThis.lx.currentScriptInfo`：`name` / `description`（部分脚本用它做防改名校验）
+
+桌面版是 Node 环境自带这些能力，车机 WebView(Chrome 74) 没有 → 脚本一加载就抛错、一个来源都不注册。**这就是「电脑上能播、车机上全挂」的差异点**，与「音源失效」无关。
+
+修复：新增 `public/lx-utils.js`，用纯 JS 实现 md5 / sha1 / AES(128/192/256, ECB/CBC, PKCS7) / RSA(PKCS#1 v1.5) / buffer 编解码，并在 `lx-runtime.js` 中注入 `utils`、`currentScriptInfo`（从脚本文档注释解析 `@name`/`@description` 等），同时补 `global`/`process`/`Buffer`/`require('crypto'|'buffer')` 与执行期 `window.lx` 切换。
+
+实测（Node 模拟同一运行时，47 个脚本全量加载）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 脚本执行成功 | 38 | **46** |
+| 注册来源数 | 187 | **232** |
+| 失败脚本 | 9 | 1（`聚合API接口(decrypt)` 自身服务端已停服） |
+
+单元校验：md5/sha1/aes-128-cbc/aes-256-cbc/aes-128-ecb/buffer 编解码/RSA 往返共 16 项与 Node `crypto` 逐字节一致。
+
+### 真因二：酷我官方取链接口已整体降级为「固定占位曲」
+
+实测（同一时刻连续请求）：
+
+| rid | 曲目 | antiserver 返回 |
+| --- | --- | --- |
+| 118990 | 发如雪 | `.../n1/69/32/588957081.mp3` |
+| 228908 | 晴天 | `.../n1/69/32/588957081.mp3` |
+| 999999999 | 不存在 | `.../n1/69/32/588957081.mp3` |
+
+任意 rid 都返回同一首占位 mp3。这也解释了此前「点 A 放 B」的风险。修复策略：
+
+1. 取链加占位曲指纹识别（已知文件名 + 运行时动态识别「两个不同 id 解析到同一 URL」）。
+2. 酷我 rid 不再用于其他平台同 id 查询（id 空间独立），改为按「歌名 + 歌手」在网易云做**严格匹配**（歌名相近 + 歌手交集才算命中，宁可判无源也不播错歌），命中后走网易云 `outer/url` 取流，并缓存 6 小时映射。
+3. 搜索改双源合并（`platform=auto`）：网易云在前（可直接播放），酷我补充元数据更准的原唱，交错输出、按去重键合并。
+4. 保留自有域名音频反代 `/api/lx/audio`（Range/206），车机不再直连音乐站 CDN。
+
+### 其他修复
+
+5. **在线更新查不到新版本**：`isNewerVersion()` 此前把 `remote.versionCode`（安卓整数口径 206）与 `versionCodeOf('2.0.6')`（语义化口径 20006）混比，`206 > 20006` 永假。改为先比语义化 `version`，同口径时再比整数 code。
+6. **应用内下载安装**：原生新增 `downloadApk()`（系统 DownloadManager + 下载完成广播拉起安装器），设置页按钮改为「下载并安装」，不再依赖车机浏览器。
+7. **`APP_VER` 2.0.5 → 2.0.7**：此前原生壳版本未同步，导致 UA 与 `diagInfo.app` 一直报旧版本，误导排查。
+8. **报错颗粒度**：播放失败按阶段输出（取链超时 / 音源无取链能力 / 链接无效 / 音频网络错误 / 解码失败 / 加载超时），并列出每条已尝试途径；自检结论分「加载层 / 搜索层 / 播放层」。
+9. **音频路由设置**：新增 auto / 直链 / 反代三档，auto 为直链优先、失败自动换反代。
+10. **自检新增音频链路实测**：服务端 `/api/lx/probe` 验证上游直链 + 车机拉 `/api/lx/audio` 验证自有域名取流，两路合并判断是 CDN 问题还是车机问题。
+
+### 构建与发布核验
+
+| 项 | 值 |
+| --- | --- |
+| APK 大小 | 431,076 B（上一版 414,628 B） |
+| SHA256 | `5fa469c21239ed3811611566a6dbd4d293cb208001abcccdecbd182d15ac800e` |
+| versionCode / versionName | 207 / 2.0.7 |
+| 签名证书 SHA-256 | `8534856bb2435a724182c18700092b3561899617eba5acab4044e7cced4ef6c8`（与历史一致，可覆盖安装） |
+| 线上清单 | `/app-update.json` → version 2.0.7 / code 207 / size 431076 / 真实 sha256 |
+| APK 内嵌清单 | size=0、sha256=""（避免「清单记录自身哈希」悖论，实际校验以线上清单为准） |
+
+服务端 `carlx-api`：新增 `/api/lx/audio`、`/api/lx/probe`，`/api/lx/url` 支持 `proxy=1` 与 `name`/`singer` 入参；备份 `server.js.bak-2.0.7pre`、`server.js.bak-2.0.7agg`。
+
+### 回滚
+
+- 服务端：`cp server.js.bak-2.0.7pre server.js && docker restart carlx-api`
+- APK：`cp data/CarLXMusic-android-2.0.6.apk.bak data/CarLXMusic-android.apk`
+- 清单：`cp data/app-update.json.bak-2.0.6 data/app-update.json`
+
+## [2026-12-26] v2.0.6：车机搜不到歌的根因修复
+
+### 问题定位（依据车机诊断报告 carlx-diag-1798260063649 / 1798260090512）
+
+| 观测项 | 车机实测结果 | 判定 |
+| --- | --- | --- |
+| 版本 / 设备 | v2.0.5，BYD DiLink3.0，Android 10，WebView Chrome 74 | 正常 |
+| 网络 | baidu / carlx.chrishub.top 探测与 HTTP 均 200 | 正常 |
+| 音源加载 | 46 个脚本，执行成功 37，注册成功 35，可用来源 186 | 表面正常 |
+| 实测搜索 | 汽水 VIP 404、咪咕/酷我 未找到、网易云/QQ `UnknownHostException: api.qs.la` | **全部失败** |
+| 测速 | 三次「全部音源测速失败，保持原有设置」 | 失败 |
+| 歌词 | lrclib.net 多次 404 | 失败 |
+| 诊断上报 | `POST /api/diag` 两次 401「token 无效」 | 失败 |
+
+结论：不是没网、也不是音源没加载，而是**所有第三方音源的上游接口都已失效或域名解析不了**（`api.qs.la` 已 NXDOMAIN），诊断自检仍把它们判为「异常项 无」，掩盖了真实故障。
+
+### 变更内容
+
+1. **新增内置音源 `public/sources/ChrisHub自建源.js`**：搜索 / 播放直链 / 歌词全部走自有后端，不再依赖第三方域名。
+2. **服务端 `carlx-api` v2.0.6**：新增 `/api/lx/search`、`/api/lx/url`、`/api/lx/lyric`（酷我为主、网易云兜底，含伪 JSON 兼容与歌词定位）；`/api/diag` POST 取消 token 校验（读取侧仍校验）。
+3. **搜索改「先到先显示」**：原逻辑 `Promise.all` 必须等最慢音源超时（最长 25s）才渲染；现改为工作池（并发 16）+ 单源 12s 截断 + 增量渲染（节流 800ms）+ 自建源优先 + 搜索序号丢弃过期结果。
+4. **测速不再自动关闭音源**：`applySpeedResult()` 停用，改为只展示结果；避免弱网下把可用源批量关掉、越测越少。
+5. **测速关键词** `测试` → `晴天`。
+6. **新增音源脚本默认启用**（`ensureNewScriptsEnabled()`），老用户的历史开关设置不会挡住新源。
+7. 版本号 `2.0.5(205)` → `2.0.6(206)`，`APP_UA` 同步。
+
+### 构建与发布核验
+
+- APK：`CarLXMusic-android.apk`，414,628 B，SHA256 `3482344262841a5728fae3af7f7c9f0f9065466a57d891f5b7b07a7a5d71e796`
+- 签名证书 SHA-256 `8534856BB2435A724182C18700092B3561899617EBA5ACAB4044E7CCED4EF6C8`（与 2.0.5 一致，可覆盖安装）
+- versionCode 206 / versionName 2.0.6
+- 音源 bundle：47 个脚本，语法降级 es2019 全部通过（车机 Chrome 74 可解析）
+- 端到端模拟（Node 模拟车机 NativeBridge + IPv4 + UA）：搜索「晴天」返回 25 条，首条 `228908 / 叶惠美`，直链 Range 校验 HTTP 206 `audio/mpeg`，歌词返回 65 行 LRC
+
+### 回滚方式
+
+- APK：`android/build-206-r3/CarLXMusic-android-2.0.6-draft.apk`（上一版 2.0.6 草稿）与 `android/build-205-1225222429/CarLXMusic-android-2.0.5.apk`
+- 服务端：树莓派 `/home/chris/data/carlx-api/server.js.bak-2.0.5`（回退后 `docker restart carlx-api`）
+- 线上数据：树莓派 `/home/chris/data/carlx-api/data/backup-2.0.5-20261226-135817/`
+
+---
+
 ## [2026-12-26] CI 自动构建恢复
 
 ### 变更内容

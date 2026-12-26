@@ -154,11 +154,32 @@
   }
 
   // ---------- 按脚本实例化 lx 对象 ----------
-  function makeScriptApi(scriptId, scriptName) {
+  // v2.0.7：补齐桌面版运行时才有的 utils / currentScriptInfo。
+  // 车机诊断显示 9 个脚本一加载就崩，报 `Cannot read property 'crypto'/'buffer'/'name' of undefined`，
+  // 因为它们直接解构 globalThis.lx.utils.crypto（md5/aesEncrypt/rsaEncrypt/randomBytes）与
+  // globalThis.lx.currentScriptInfo（name/description，部分脚本用它做防改名校验）。
+  const UTILS = global.__LX_UTILS__ || null;
+
+  // 从脚本文档注释里取 @name/@description 等元信息（洛雪脚本头部的通用写法）
+  function parseScriptInfo(code) {
+    const head = String(code || '').slice(0, 4096);
+    const info = { name: '', description: '', version: '', author: '', homepage: '', rawScript: String(code || '') };
+    const map = { name: 'name', description: 'description', version: 'version', author: 'author', homepage: 'homepage' };
+    head.replace(/^[\s/*!\-]*@([A-Za-z]+)[ \t]+(.+?)\s*$/gm, (m, key, val) => {
+      const k = String(key).toLowerCase();
+      if (map[k] && !info[map[k]]) info[map[k]] = String(val).trim();
+      return m;
+    });
+    return info;
+  }
+
+  function makeScriptApi(scriptId, scriptName, scriptInfo) {
     return {
       EVENT_NAMES,
       version: '2.0.0',
       env: 'browser',
+      utils: UTILS,
+      currentScriptInfo: scriptInfo || { name: scriptName, description: '', version: '' },
       request,
       on: function (event, handler) {
         if (event === EVENT_NAMES.request) {
@@ -209,7 +230,8 @@
     scripts.push({ id: id, name: name, code: code, registered: false });
     loadStat.total++;
     const realGlobal = (typeof window !== 'undefined') ? window : globalThis;
-    const scriptLx = makeScriptApi(id, name);
+    const scriptInfo = parseScriptInfo(code);
+    const scriptLx = makeScriptApi(id, name, scriptInfo);
 
     // 每个脚本使用独立的 globalThis/window/self 作用域对象：
     //   - 拥有自己的 lx（send/on/request 已按脚本闭包绑定，异步回调也能正确归属）
@@ -217,8 +239,30 @@
     const scope = Object.create(realGlobal);
     scope.lx = scriptLx;
     scope.env = 'browser';
+    // v2.0.7：部分脚本按 Node 习惯访问这些全局，缺失时同样会整脚本抛错
+    scope.global = scope;
+    scope.name = scriptInfo.name || name;
+    scope.process = scope.process || {
+      env: {}, argv: [], platform: 'browser', version: 'v18.0.0', versions: { node: '18.0.0' },
+      nextTick: function (fn) { setTimeout(fn, 0); },
+      browser: true,
+    };
+    if (UTILS) {
+      scope.Buffer = scope.Buffer || UTILS.buffer;
+      scope.require = function (mod) {
+        const m = String(mod || '').toLowerCase();
+        if (m === 'crypto') return UTILS.crypto;
+        if (m === 'buffer') return UTILS.buffer;
+        throw new Error('该音源依赖 Node 模块「' + mod + '」，车机运行时不支持');
+      };
+    }
 
+    // 关键：脚本里对裸 `lx` 的引用走真实全局，只有 `globalThis.lx` 才取到我们传的 scope。
+    // 因此执行期间把 window.lx 指向本脚本实例，执行完立刻还原宿主 API，
+    // 否则脚本拿到的 lx 没有 utils/currentScriptInfo，会直接抛 undefined。
+    const prevLx = realGlobal.lx;
     try {
+      realGlobal.lx = scriptLx;
       const fn = new Function('globalThis', 'self', 'window', code);
       fn.call(scope, scope, scope, scope);
       loadStat.ok++;
@@ -229,6 +273,8 @@
       const errMsg = (e && e.message) || String(e);
       loadStat.failed.push({ name: name, error: errName, message: errMsg });
       console.error('[lx] 脚本加载失败:', name, errName, errMsg);
+    } finally {
+      realGlobal.lx = prevLx;
     }
     return id;
   }
@@ -282,6 +328,7 @@
   const api = {
     EVENT_NAMES,
     version: '2.0.0',
+    utils: UTILS,
     loadScript,
     getLoadStat,
     getScripts: () => scripts.slice(),

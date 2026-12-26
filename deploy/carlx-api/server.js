@@ -1,0 +1,855 @@
+'use strict';
+/*
+ * carlx-api —— 车载音乐自有后端（诊断上报 / 多端同步 / 版本清单 / APK 分发 / 自建音源代理）
+ * 无第三方依赖，仅用 Node 标准库；数据全部落 /app/data（宿主机 /home/chris/data/carlx-api/data）。
+ *
+ * v2.0.6 变更：
+ *   1. 新增 /api/lx/search、/api/lx/url、/api/lx/lyric —— 车机端「自建音源」后端，
+ *      绕开已大批失效的第三方聚合音源脚本（api.qs.la 等域名已 NXDOMAIN）。
+ *   2. /api/diag（POST）不再校验 token：车机端上报头不带 token，此前必然 401，
+ *      导致诊断数据从未落库。读取侧（list/get）仍强制 token。
+ *
+ * v2.0.7 变更：
+ *   1. 新增 /api/lx/audio —— 音频流反代（支持 Range / 206），车机只连自有域名，
+ *      由树莓派向酷我/网易 CDN 取流。此前自建源直接下发 CDN 直链，
+ *      车机侧连不上 kw-bj.kuwo.cn 时表现为「无法播放」，而诊断日志里一条痕迹都没有。
+ *   2. 新增 /api/lx/probe —— 服务端侧直链探测（状态码 / 内容类型 / 长度 / 耗时），
+ *      供车机诊断报告给出可信的「音频链路」结论。
+ *   3. /api/lx/url 支持 proxy=1，直接返回音频反代地址。
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = parseInt(process.env.PORT || '1311', 10);
+const TOKEN = process.env.CARLX_TOKEN || '';
+const ROOT = __dirname;
+const DATA = path.join(ROOT, 'data');
+const DIAG_DIR = path.join(DATA, 'diag');
+const SYNC_FILE = path.join(DATA, 'sync.json');
+const MANIFEST_FILE = path.join(DATA, 'app-update.json');
+const APK_FILE = path.join(DATA, 'CarLXMusic-android.apk');
+const MAX_BODY = 2 * 1024 * 1024;
+
+for (const d of [DATA, DIAG_DIR]) {
+  try { fs.mkdirSync(d, { recursive: true }); } catch (e) {}
+}
+
+function cors(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-Carlx-Token');
+  res.setHeader('Access-Control-Max-Age', '86400');
+}
+
+function send(res, code, obj) {
+  const body = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': typeof obj === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function authed(req, url) {
+  if (!TOKEN) return true;
+  const h = req.headers['x-carlx-token'] || url.searchParams.get('token') || '';
+  if (h.length !== TOKEN.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(h), Buffer.from(TOKEN)); } catch (e) { return false; }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(new Error('body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function newId() {
+  const t = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const ts = `${t.getFullYear()}${p(t.getMonth() + 1)}${p(t.getDate())}-${p(t.getHours())}${p(t.getMinutes())}${p(t.getSeconds())}`;
+  return ts + '-' + crypto.randomBytes(3).toString('hex');
+}
+
+// =====================================================================
+// 自建音源代理 v2.0.6
+// =====================================================================
+const UA_PC = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+// 带超时的 GET（Node 18+ 原生 fetch，undici 自动处理 gzip）
+async function fetchText(targetUrl, opts) {
+  opts = opts || {};
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), opts.timeout || 10000);
+  try {
+    const r = await fetch(targetUrl, {
+      method: opts.method || 'GET',
+      headers: Object.assign({ 'User-Agent': UA_PC }, opts.headers || {}),
+      signal: ctl.signal,
+      redirect: opts.redirect || 'follow',
+    });
+    const text = await r.text();
+    return { ok: true, status: r.status, headers: r.headers, body: text };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 酷我返回的是「伪 JSON」：内含 \' 之类的非法转义，直接 JSON.parse 会炸
+function looseJSON(text) {
+  let t = String(text || '').trim();
+  try { return JSON.parse(t); } catch (e) {}
+  t = t.replace(/\\'/g, "'").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  try { return JSON.parse(t); } catch (e) {}
+  const s = t.indexOf('{');
+  const e2 = t.lastIndexOf('}');
+  if (s >= 0 && e2 > s) {
+    const cut = t.slice(s, e2 + 1);
+    try { return JSON.parse(cut); } catch (e) {}
+    try { return JSON.parse(cut.replace(/\\'/g, "'")); } catch (e) {}
+  }
+  return null;
+}
+
+function decodeEntities(s) {
+  return String(s == null ? '' : s)
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .trim();
+}
+
+function fmtInterval(sec) {
+  const n = parseInt(sec, 10);
+  if (!isFinite(n) || n <= 0) return '';
+  const m = Math.floor(n / 60);
+  const s = n % 60;
+  return m + ':' + (s < 10 ? '0' + s : s);
+}
+
+// ---------- 酷我 ----------
+async function kuwoSearch(kw, page, limit) {
+  const pn = Math.max((page || 1) - 1, 0);
+  const u = 'http://search.kuwo.cn/r.s?client=kt&all=' + encodeURIComponent(kw)
+    + '&pn=' + pn + '&rn=' + limit
+    + '&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1&show_copyright_off=1&newver=1'
+    + '&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1';
+  const r = await fetchText(u, { headers: { Referer: 'http://www.kuwo.cn/' }, timeout: 9000 });
+  if (!r.ok) return { ok: false, error: 'kuwo search ' + r.error, list: [] };
+  const j = looseJSON(r.body);
+  if (!j) return { ok: false, error: 'kuwo 响应解析失败', list: [] };
+  const arr = Array.isArray(j.abslist) ? j.abslist : (Array.isArray(j.data) ? j.data : []);
+  const list = [];
+  for (const it of arr) {
+    let id = it.MUSICRID || it.DC_TARGETID || it.RID || '';
+    id = String(id).replace(/^MUSIC_/, '');
+    const name = decodeEntities(it.SONGNAME || it.NAME || '');
+    if (!id || !name) continue;
+    list.push({
+      id: id,
+      name: name,
+      singer: decodeEntities(it.ARTIST || it.FARTIST || ''),
+      albumName: decodeEntities(it.ALBUM || ''),
+      interval: fmtInterval(it.DURATION),
+      pic: '',
+      platform: 'kuwo',
+    });
+  }
+  return { ok: true, list: list };
+}
+
+// ---------- 取链多通道 v2.0.7 ----------
+// 背景（实测，2026-12-26）：酷我 antiserver 的 convert_url 已整体降级，
+// 对任意 rid（含 118990=发如雪、228908=晴天、以及 999999999 这种不存在的 rid）
+// 全部返回同一首占位 mp3（…/n1/69/32/588957081.mp3）。此前自建源正是只靠它取链，
+// 车机表现就是「点了没声音」或「播出来不是这首」——这才是「所有音源失效」的真身之一。
+// 因此取链改为：antiserver → 聚合镜像（校验有效性）→ 明确失败，并做占位曲指纹识别。
+const PLACEHOLDER_MARKS = ['/n1/69/32/588957081.mp3', '588957081.mp3'];
+const PLACEHOLDER_URLS = new Set();
+const RESOLVE_SEEN = new Map(); // url -> { ids: Set, at }
+
+function isPlaceholderUrl(u) {
+  const s = String(u || '');
+  for (const m of PLACEHOLDER_MARKS) if (s.indexOf(m) >= 0) return true;
+  return PLACEHOLDER_URLS.has(s);
+}
+
+// 同一 URL 被两个不同 id 解析到 = 上游在发固定占位曲，永久拉黑
+function noteResolved(u, id) {
+  const s = String(u || '');
+  if (!/^https?:\/\//i.test(s)) return;
+  const e = RESOLVE_SEEN.get(s);
+  if (!e) { RESOLVE_SEEN.set(s, { ids: new Set([String(id)]), at: Date.now() }); }
+  else {
+    if (e.ids.size < 6) e.ids.add(String(id));
+    if (e.ids.size >= 2) PLACEHOLDER_URLS.add(s);
+  }
+  if (RESOLVE_SEEN.size > 800) {
+    const cut = Date.now() - 30 * 60 * 1000;
+    for (const [k, v] of RESOLVE_SEEN) if (v.at < cut) RESOLVE_SEEN.delete(k);
+  }
+}
+
+// 同曲映射：酷我 rid 在网易云按「歌名 + 歌手」找同一首（id 空间不同，必须靠元数据匹配）
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[\s\-_（）()【】\[\]·,，.。'"“”‘’!！?？&+\/|]/g, '')
+    .replace(/\(.*?版\)|\[.*?版\]/g, '');
+}
+
+// 严格匹配：歌名相近 + 歌手有交集；宁可不匹配也不播错歌
+function pickBestNetease(list, name, singer) {
+  const nn = normName(name);
+  if (!nn) return null;
+  const singers = String(singer || '').split(/[\/,、&\s]+/).map((x) => normName(x)).filter((x) => x && x.length > 1);
+  let best = null;
+  let bestScore = 0;
+  for (const it of list || []) {
+    const cand = normName(it.name);
+    let score = 0;
+    if (cand === nn) score += 40;
+    else if (cand.indexOf(nn) >= 0 || nn.indexOf(cand) >= 0) score += 20;
+    else continue;
+    const cs = normName(it.singer);
+    let hitSinger = false;
+    for (const s of singers) if (s && cs.indexOf(s) >= 0) { hitSinger = true; break; }
+    if (hitSinger) score += 35;
+    else if (singers.length) score -= 20;
+    if (score > bestScore) { bestScore = score; best = it; }
+  }
+  return bestScore >= 55 ? best : null;
+}
+
+const KUWO_MAP_CACHE = new Map(); // kuwo rid -> { nid, at, name, singer }
+
+async function kuwoUrl(id, name, singer) {
+  // 通道 1：官方 antiserver（2026-12 起对任意 rid 都返回同一首占位曲，仅作探测保留）
+  const rid = 'MUSIC_' + String(id).replace(/^MUSIC_/, '');
+  const u = 'http://antiserver.kuwo.cn/anti.s?type=convert_url&rid=' + encodeURIComponent(rid)
+    + '&format=mp3&response=url';
+  const r = await fetchText(u, { headers: { Referer: 'http://www.kuwo.cn/', 'User-Agent': UA_PC }, timeout: 4000 });
+  if (r.ok) {
+    const s = String(r.body || '').trim();
+    if (/^https?:\/\//i.test(s) && !isPlaceholderUrl(s)) {
+      return { ok: true, url: s.replace(/^http:/i, 'https:'), via: 'antiserver' };
+    }
+  }
+  // 通道 2：官方直链已降级 → 用歌名/歌手在网易云映射同一首，再取网易云直链
+  // 注意：绝不能用「同 id」去查别的平台；酷我 rid 与网易云 id 完全无关，
+  // 实测拿酷我 rid 直查网易云会播出另一首歌（点 A 放 B）。
+  if (!name) return { ok: false, error: '酷我官方直链已降级，且未提供歌名无法改走同曲' };
+  const key = String(id);
+  const cachedMap = KUWO_MAP_CACHE.get(key);
+  if (cachedMap && Date.now() - cachedMap.at < 6 * 60 * 60 * 1000) {
+    const rr = await neteaseUrl(cachedMap.nid);
+    if (rr.ok) return { ok: true, url: rr.url, via: 'netease-map-cache', mapped: cachedMap };
+  }
+  const s = await neteaseSearch((name + ' ' + (singer || '')).trim(), 1, 10);
+  const pick = pickBestNetease(s.list, name, singer);
+  if (!pick) return { ok: false, error: '酷我直链已降级，网易云未找到同一首歌' };
+  const rr = await neteaseUrl(pick.id);
+  if (!rr.ok) return { ok: false, error: '同曲改走网易云失败：' + (rr.error || '无直链') };
+  KUWO_MAP_CACHE.set(key, { nid: pick.id, at: Date.now(), name: pick.name, singer: pick.singer });
+  if (KUWO_MAP_CACHE.size > 600) {
+    const cut = Date.now() - 6 * 60 * 60 * 1000;
+    for (const [k, v] of KUWO_MAP_CACHE) if (v.at < cut) KUWO_MAP_CACHE.delete(k);
+  }
+  return { ok: true, url: rr.url, via: 'netease-map', mapped: { id: pick.id, name: pick.name, singer: pick.singer } };
+}
+
+// ---------- 网易云（备用 / 歌词） ----------
+async function neteaseSearch(kw, page, limit) {
+  const offset = ((page || 1) - 1) * limit;
+  const u = 'https://music.163.com/api/search/get/web?csrf_token=&s=' + encodeURIComponent(kw)
+    + '&type=1&offset=' + offset + '&total=true&limit=' + limit;
+  const r = await fetchText(u, { headers: { Referer: 'https://music.163.com/', 'User-Agent': UA_PC }, timeout: 9000 });
+  if (!r.ok) return { ok: false, error: 'netease search ' + r.error, list: [] };
+  const j = looseJSON(r.body);
+  const songs = j && j.result && Array.isArray(j.result.songs) ? j.result.songs : [];
+  const list = songs.map((s) => ({
+    id: String(s.id),
+    name: s.name || '',
+    singer: (s.artists || s.ar || []).map((a) => a.name).join('/'),
+    albumName: (s.album && s.album.name) || '',
+    interval: fmtInterval(Math.round((s.duration || 0) / 1000)),
+    pic: (s.album && s.album.picUrl) || '',
+    platform: 'netease',
+  })).filter((x) => x.id && x.name);
+  return { ok: true, list: list };
+}
+
+async function neteaseUrl(id) {
+  // outer/url 会 302 到 CDN；版权受限时 302 到 /404
+  const u = 'https://music.163.com/song/media/outer/url?id=' + encodeURIComponent(id) + '.mp3';
+  const r = await fetchText(u, {
+    headers: { Referer: 'https://music.163.com/', 'User-Agent': UA_PC },
+    redirect: 'manual',
+    timeout: 9000,
+  });
+  if (!r.ok) return { ok: false, error: 'netease url ' + r.error };
+  const loc = r.headers && r.headers.get ? r.headers.get('location') : '';
+  if (loc && /\.(mp3|m4a|flac)/i.test(loc) && !/\/404/.test(loc)) {
+    return { ok: true, url: String(loc).replace(/^http:/i, 'https:') };
+  }
+  // 没有 location 也尝试一次跟随重定向，确认最终落点
+  const r2 = await fetchText(u, { headers: { Referer: 'https://music.163.com/', 'User-Agent': UA_PC }, timeout: 6000 });
+  if (r2.ok && r2.body && /^https?:\/\//i.test(r2.body.trim())) {
+    return { ok: true, url: r2.body.trim().replace(/^http:/i, 'https:'), via: 'outer' };
+  }
+  // 网易云直接不给（受限/无版权）→ 明确失败，交由客户端换源或换歌
+  return { ok: false, error: '网易云无版权或无免费试听（outer/url 落 404）' };
+}
+
+async function neteaseLyricBySongId(id) {
+  const u = 'https://music.163.com/api/song/lyric?id=' + encodeURIComponent(id) + '&lv=1&kv=1&tv=-1';
+  const r = await fetchText(u, { headers: { Referer: 'https://music.163.com/', 'User-Agent': UA_PC }, timeout: 9000 });
+  if (!r.ok) return '';
+  const j = looseJSON(r.body);
+  const lrc = j && j.lrc && j.lrc.lyric ? String(j.lrc.lyric) : '';
+  return lrc && /\[\d{1,2}:\d{1,2}/.test(lrc) ? lrc : '';
+}
+
+// ---------- 路由 ----------
+// v2.0.7：搜索改双源合并（platform=auto 为默认）
+// 原因：酷我元数据准（原唱/歌手正确）但官方直链已降级，需要靠「歌名+歌手」映射到网易云播放；
+//       网易云能播但华语独家缺版权（如周杰伦）。两源都拿、按平台分别取链，覆盖率与可播率同时最大化。
+function dedupKey(it) {
+  return normName(it.name) + '|' + normName(String(it.singer || '').split(/[\/,、&]/)[0]);
+}
+
+async function handleLxSearch(res, url) {
+  const kw = (url.searchParams.get('kw') || url.searchParams.get('keyword') || '').trim();
+  if (!kw) return send(res, 400, { ok: false, error: 'missing kw' });
+  const page = Math.max(parseInt(url.searchParams.get('page') || '1', 10) || 1, 1);
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '25', 10) || 25, 1), 50);
+  const pf = (url.searchParams.get('platform') || 'auto').toLowerCase();
+
+  if (pf !== 'auto') {
+    let primary = pf === 'netease' ? await neteaseSearch(kw, page, limit) : await kuwoSearch(kw, page, limit);
+    let used = pf === 'netease' ? 'netease' : 'kuwo';
+    if (!primary.ok || primary.list.length === 0) {
+      const backup = pf === 'netease' ? await kuwoSearch(kw, page, limit) : await neteaseSearch(kw, page, limit);
+      if (backup.ok && backup.list.length) {
+        primary = backup;
+        used = pf === 'netease' ? 'kuwo' : 'netease';
+      }
+    }
+    if (!primary.list.length) {
+      console.log('[lx] search miss kw=' + kw + ' err=' + (primary.error || 'no result'));
+      return send(res, 200, { ok: true, platform: used, list: [], error: primary.error || '无结果' });
+    }
+    console.log('[lx] search ok kw=' + kw + ' platform=' + used + ' n=' + primary.list.length);
+    return send(res, 200, { ok: true, platform: used, list: primary.list });
+  }
+
+  // auto：并行拉两源，网易云在前（可直接播放），酷我补充元数据更准的原唱
+  const [ne, kwRes] = await Promise.all([neteaseSearch(kw, page, limit), kuwoSearch(kw, page, limit)]);
+  const seen = new Set();
+  const neArr = [];
+  const kwArr = [];
+  const take = (arr, tag, out) => {
+    for (const it of arr || []) {
+      const k = dedupKey(it);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(Object.assign({}, it, { platform: tag, source: tag }));
+    }
+  };
+  take(ne.ok ? ne.list : [], 'netease', neArr);
+  take(kwRes.ok ? kwRes.list : [], 'kuwo', kwArr);
+  // 交错输出：两源各露头，避免限条数后只剩单一来源
+  const list = [];
+  let i = 0;
+  let j = 0;
+  while (list.length < limit && (i < neArr.length || j < kwArr.length)) {
+    for (let x = 0; x < 2 && i < neArr.length && list.length < limit; x++) list.push(neArr[i++]);
+    for (let x = 0; x < 2 && j < kwArr.length && list.length < limit; x++) list.push(kwArr[j++]);
+  }
+  if (!list.length) {
+    console.log('[lx] search miss auto kw=' + kw + ' ne=' + (ne.error || 'empty') + ' kw=' + (kwRes.error || 'empty'));
+    return send(res, 200, {
+      ok: true, platform: 'auto', list: [],
+      error: ne.error || kwRes.error || '无结果',
+    });
+  }
+  console.log('[lx] search ok auto kw=' + kw + ' n=' + list.length
+    + ' ne=' + neArr.length + ' kuwo=' + kwArr.length);
+  return send(res, 200, { ok: true, platform: 'auto', list: list });
+}
+
+async function handleLxUrl(res, url) {
+  const id = (url.searchParams.get('id') || '').trim();
+  if (!id) return send(res, 400, { ok: false, error: 'missing id' });
+  const pf = (url.searchParams.get('platform') || 'kuwo').toLowerCase();
+  const name = (url.searchParams.get('name') || '').trim();
+  const singer = (url.searchParams.get('singer') || '').trim();
+  // v2.0.7：不再跨平台用同 id 兜底（酷我 rid ≠ 网易云 id，混用会播出不相干的歌）；
+  // 酷我官方直链已降级，改按「歌名 + 歌手」映射到网易云同一首。
+  const r = pf === 'netease' ? await neteaseUrl(id) : await kuwoUrl(id, name, singer);
+  if (!r.ok) {
+    console.log('[lx] url miss id=' + id + ' pf=' + pf + ' err=' + r.error);
+    return send(res, 200, { ok: false, error: r.error, via: r.via || '' });
+  }
+  if (url.searchParams.get('proxy') === '1') {
+    let q = '/api/lx/audio?id=' + encodeURIComponent(id) + '&platform=' + encodeURIComponent(pf);
+    if (name) q += '&name=' + encodeURIComponent(name);
+    if (singer) q += '&singer=' + encodeURIComponent(singer);
+    return send(res, 200, { ok: true, url: q, direct: r.url, via: r.via || '', mapped: r.mapped || null });
+  }
+  return send(res, 200, { ok: true, url: r.url, via: r.via || '', mapped: r.mapped || null });
+}
+
+async function handleLxLyric(res, url) {
+  const name = (url.searchParams.get('name') || '').trim();
+  const singer = (url.searchParams.get('singer') || '').trim();
+  const id = (url.searchParams.get('id') || '').trim();
+  const pf = (url.searchParams.get('platform') || '').toLowerCase();
+  let lrc = '';
+  if (id && pf === 'netease') lrc = await neteaseLyricBySongId(id);
+  if (!lrc && name) {
+    // 用「歌名 + 歌手」在网易云定位一首，再取歌词
+    const s = await neteaseSearch((name + ' ' + singer).trim(), 1, 3);
+    const first = s.ok && s.list.length ? s.list[0] : null;
+    if (first) lrc = await neteaseLyricBySongId(first.id);
+  }
+  if (!lrc) return send(res, 200, { ok: false, lrc: '', error: '暂无歌词' });
+  return send(res, 200, { ok: true, lrc: lrc });
+}
+
+// =====================================================================
+// 音频流反代 v2.0.7
+// 背景：车机 Chrome74 WebView 直连 CDN（kw-bj.kuwo.cn 等）经常被运营商/车机 DNS
+//       或 CDN 的 UA/Referer 策略挡住，表现就是「点了没声音、只提示加载失败」，
+//       且 <audio> 的加载失败不会经过 JS Bridge，诊断日志里完全看不到。
+// 做法：直链只在服务端解析与访问，车机拿 /api/lx/audio?id=..&platform=..，
+//       服务端负责 UA/Referer、跟随重定向、透传 Range（拖动进度条需要）。
+// =====================================================================
+const AUDIO_CACHE = new Map(); // platform:id -> { url, at }
+const AUDIO_TTL = 10 * 60 * 1000;
+
+function audioCacheKey(pf, id) { return pf + ':' + id; }
+
+async function resolveAudioUrl(id, platform, hint) {
+  const pf = platform === 'netease' ? 'netease' : 'kuwo';
+  const hName = (hint && hint.name || '').trim();
+  const hSinger = (hint && hint.singer || '').trim();
+  const key = audioCacheKey(pf, id);
+  const hit = AUDIO_CACHE.get(key);
+  if (hit && Date.now() - hit.at < AUDIO_TTL) return { ok: true, url: hit.url, cached: true, platform: pf };
+  // 整体预算 9s：kuwoUrl / neteaseUrl 各自还有 9s 超时，若主备都慢，
+  // 车机侧会等 18s+ 才拿到首个字节（实测首次请求曾拖到 40s 以上超时）。
+  // 解析不出来就尽快报错，让客户端换直链或换歌，而不是一直转圈。
+  const budget = new Promise((resolve) => setTimeout(
+    () => resolve({ ok: false, error: '解析播放地址超时（12s）', timeout: true }), 12000));
+  const work = (async () => {
+    // 注意：绝不能拿酷我的 rid 去网易云查、或反过来 —— id 空间完全独立，
+    // 实测用无效 rid 请求酷我 antiserver 会返回一首「不相干但可播」的 mp3，
+    // 车机上表现就是「点了 A 歌在放 B 歌」。跨平台兜底只能按歌名走搜索层。
+    const r = pf === 'netease' ? await neteaseUrl(id) : await kuwoUrl(id, hName, hSinger);
+    if (r.ok && r.url) noteResolved(r.url, pf + ':' + id);
+    return { ok: r.ok, url: r.url, error: r.error, cached: false, platform: pf, via: r.via || '' };
+  })();
+  const res = await Promise.race([work, budget]);
+  if (res.ok) {
+    AUDIO_CACHE.set(key, { url: res.url, at: Date.now() });
+    if (AUDIO_CACHE.size > 500) {
+      const cut = Date.now() - AUDIO_TTL;
+      for (const [k, v] of AUDIO_CACHE) if (v.at < cut) AUDIO_CACHE.delete(k);
+    }
+  }
+  return res;
+}
+
+// 探测上游音频：只要首块，不读完整个文件
+function probeUpstream(targetUrl, timeout) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    let u;
+    try { u = new URL(targetUrl); } catch (e) { return resolve({ ok: false, error: 'bad url', ms: 0 }); }
+    const mod = u.protocol === 'https:' ? require('https') : require('http');
+    const isKuwo = /kuwo/i.test(u.hostname);
+    const req = mod.request({
+      hostname: u.hostname,
+      port: u.port || (u.protocol === 'https:' ? 443 : 80),
+      path: u.pathname + u.search,
+      method: 'GET',
+      headers: {
+        'User-Agent': UA_PC,
+        'Referer': isKuwo ? 'http://www.kuwo.cn/' : 'https://music.163.com/',
+        'Accept': '*/*',
+        'Range': 'bytes=0-1023',
+      },
+      timeout: timeout || 12000,
+    }, (r) => {
+      const info = {
+        ok: (r.statusCode || 0) < 400,
+        statusCode: r.statusCode || 0,
+        host: u.hostname,
+        contentType: r.headers['content-type'] || '',
+        contentLength: r.headers['content-length'] || '',
+        contentRange: r.headers['content-range'] || '',
+        ms: Date.now() - t0,
+      };
+      if (!info.ok) info.error = 'HTTP ' + info.statusCode;
+      r.destroy();
+      resolve(info);
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', (e) => resolve({ ok: false, error: (e && e.message) || String(e), ms: Date.now() - t0, host: u.hostname }));
+    req.end();
+  });
+}
+
+function pipeAudio(targetUrl, req, res, hop) {
+  hop = hop || 0;
+  if (hop > 5) return send(res, 502, { ok: false, error: '上游重定向过多' });
+  let u;
+  try { u = new URL(targetUrl); } catch (e) { return send(res, 400, { ok: false, error: 'bad upstream url' }); }
+  const mod = u.protocol === 'https:' ? require('https') : require('http');
+  const isKuwo = /kuwo/i.test(u.hostname);
+  const headers = {
+    'User-Agent': UA_PC,
+    'Referer': isKuwo ? 'http://www.kuwo.cn/' : 'https://music.163.com/',
+    'Accept': '*/*',
+  };
+  if (req.headers.range) headers['Range'] = req.headers.range;
+  const up = mod.request({
+    hostname: u.hostname,
+    port: u.port || (u.protocol === 'https:' ? 443 : 80),
+    path: u.pathname + u.search,
+    method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+    headers: headers,
+    timeout: 20000,
+  }, (ur) => {
+    const code = ur.statusCode || 0;
+    if ([301, 302, 303, 307, 308].indexOf(code) >= 0 && ur.headers.location) {
+      ur.resume();
+      let next;
+      try { next = new URL(ur.headers.location, targetUrl).toString(); } catch (e) { next = ''; }
+      if (!next) return send(res, 502, { ok: false, error: '上游重定向地址非法' });
+      return pipeAudio(next, req, res, hop + 1);
+    }
+    const h = {
+      'Content-Type': ur.headers['content-type'] || 'audio/mpeg',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+    };
+    if (ur.headers['content-length']) h['Content-Length'] = ur.headers['content-length'];
+    if (ur.headers['content-range']) h['Content-Range'] = ur.headers['content-range'];
+    res.writeHead(code >= 400 ? code : (code === 206 ? 206 : 200), h);
+    ur.pipe(res);
+    ur.on('error', () => { try { res.destroy(); } catch (e) {} });
+  });
+  up.on('timeout', () => up.destroy(new Error('upstream timeout')));
+  up.on('error', (e) => {
+    console.log('[lx] audio upstream err=' + ((e && e.message) || e));
+    if (!res.headersSent) send(res, 502, { ok: false, error: '上游音频不可达：' + ((e && e.message) || e) });
+    else { try { res.destroy(); } catch (e2) {} }
+  });
+  up.end();
+}
+
+async function handleLxAudio(req, res, url) {
+  const id = (url.searchParams.get('id') || '').trim();
+  if (!id) return send(res, 400, { ok: false, error: 'missing id' });
+  const pf = (url.searchParams.get('platform') || 'kuwo').toLowerCase();
+  const hint = {
+    name: (url.searchParams.get('name') || '').trim(),
+    singer: (url.searchParams.get('singer') || '').trim(),
+  };
+  const r = await resolveAudioUrl(id, pf, hint);
+  if (!r.ok) {
+    console.log('[lx] audio resolve fail id=' + id + ' pf=' + pf + ' err=' + (r.error || ''));
+    return send(res, 502, { ok: false, error: r.error || '未取到播放地址', stage: 'resolve' });
+  }
+  console.log('[lx] audio id=' + id + ' pf=' + r.platform + ' cached=' + (r.cached ? 1 : 0)
+    + ' range=' + (req.headers.range || '-'));
+  return pipeAudio(r.url, req, res);
+}
+
+async function handleLxProbe(res, url) {
+  const id = (url.searchParams.get('id') || '').trim();
+  const raw = (url.searchParams.get('url') || '').trim();
+  const pf = (url.searchParams.get('platform') || 'kuwo').toLowerCase();
+  let target = '';
+  let resolveInfo = null;
+  if (raw && /^https?:\/\//i.test(raw)) {
+    target = raw;
+  } else {
+    if (!id) return send(res, 400, { ok: false, error: 'missing id or url' });
+    resolveInfo = await resolveAudioUrl(id, pf, {
+      name: (url.searchParams.get('name') || '').trim(),
+      singer: (url.searchParams.get('singer') || '').trim(),
+    });
+    if (!resolveInfo.ok) return send(res, 200, { ok: false, stage: 'resolve', error: resolveInfo.error || '未取到播放地址' });
+    target = resolveInfo.url;
+  }
+  const p = await probeUpstream(target);
+  return send(res, 200, {
+    ok: !!p.ok,
+    stage: 'probe',
+    platform: resolveInfo ? resolveInfo.platform : pf,
+    cached: resolveInfo ? !!resolveInfo.cached : false,
+    probe: p,
+    error: p.ok ? '' : (p.error || '探测失败'),
+  });
+}
+
+// ---------- 诊断上报 ----------
+// v2.0.6：POST 不再要求 token（车机端上报头只带 Content-Type，历史上 100% 401）
+function handleDiagPost(req, res) {
+  readBody(req).then((raw) => {
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) { return send(res, 400, { ok: false, error: 'JSON 解析失败' }); }
+    const id = newId();
+    const rec = {
+      id,
+      receivedAt: new Date().toISOString(),
+      version: obj.version || '',
+      ua: obj.ua || '',
+      loadStat: obj.loadStat || null,
+      report: typeof obj.report === 'string' ? obj.report.slice(0, 200000) : '',
+    };
+    const day = id.slice(0, 8);
+    const dir = path.join(DIAG_DIR, day);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(rec, null, 2));
+    } catch (e) {
+      return send(res, 500, { ok: false, error: '写入失败 ' + e.message });
+    }
+    console.log('[diag] ' + id + ' v=' + rec.version + ' bytes=' + raw.length);
+    return send(res, 200, { ok: true, id });
+  }).catch((e) => send(res, 400, { ok: false, error: e.message }));
+}
+
+function handleDiagList(req, res, url) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  const limit = Math.min(parseInt(url.searchParams.get('limit') || '20', 10) || 20, 100);
+  const out = [];
+  let days = [];
+  try { days = fs.readdirSync(DIAG_DIR).filter((x) => /^\d{8}$/.test(x)).sort().reverse(); } catch (e) {}
+  for (const day of days) {
+    let files = [];
+    try { files = fs.readdirSync(path.join(DIAG_DIR, day)).filter((x) => x.endsWith('.json')).sort().reverse(); } catch (e) {}
+    for (const f of files) {
+      if (out.length >= limit) break;
+      const p = path.join(DIAG_DIR, day, f);
+      try {
+        const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+        out.push({
+          id: j.id, receivedAt: j.receivedAt, version: j.version,
+          ua: (j.ua || '').slice(0, 160),
+          sources: j.loadStat ? j.loadStat.sources : null,
+          reportHead: (j.report || '').slice(0, 1200),
+        });
+      } catch (e) {}
+    }
+    if (out.length >= limit) break;
+  }
+  return send(res, 200, { ok: true, items: out });
+}
+
+function handleDiagGet(req, res, url) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  const id = url.searchParams.get('id') || '';
+  if (!/^[\d-]+[0-9a-f]+$/.test(id)) return send(res, 400, { ok: false, error: 'id 非法' });
+  const p = path.join(DIAG_DIR, id.slice(0, 8), id + '.json');
+  try { return send(res, 200, JSON.parse(fs.readFileSync(p, 'utf8'))); }
+  catch (e) { return send(res, 404, { ok: false, error: '未找到' }); }
+}
+
+// ---------- 多端同步 ----------
+// v2.0.4：服务端兜底去重。旧版本对无 id 歌曲按本地随机标识判重，云端同一条歌被反复当成新歌
+// 追加（曾出现收藏 785 条、去重后只有 1 条真实内容），这里按与前端一致的稳定键再清洗一遍，
+// 无论哪个版本上传都不会把脏数据继续放大。
+function syncKey(s) {
+  if (!s || typeof s !== 'object') return '';
+  const src = s.source ? String(s.source) : 'kw';
+  const cands = [s.songmid, s.id, s.hash, s.songId, s.copyrightId];
+  for (let i = 0; i < cands.length; i++) {
+    const v = cands[i];
+    if (v === undefined || v === null) continue;
+    const t = String(v).trim();
+    if (t === '' || t === '0' || t === 'undefined' || t === 'null') continue;
+    return src + '|' + t;
+  }
+  const norm = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ' ');
+  const fp = norm(s.name) + '|' + norm(s.singer) + '|' + norm(s.albumName);
+  return fp === '||' ? '' : src + '|fp:' + fp;
+}
+function dedupeSongs(list) {
+  if (!Array.isArray(list)) return { list: [], removed: 0 };
+  if (list.length < 2) return { list: list, removed: 0 };
+  const seen = new Set();
+  const out = [];
+  for (const s of list) {
+    const k = syncKey(s);
+    if (k && seen.has(k)) continue;
+    if (k) seen.add(k);
+    out.push(s);
+  }
+  return { list: out, removed: list.length - out.length };
+}
+function sanitizeSync(data) {
+  const st = { favoritesRemoved: 0, playlistSongsRemoved: 0 };
+  if (!data || typeof data !== 'object') return st;
+  const fav = dedupeSongs(data.favorites);
+  st.favoritesRemoved = fav.removed;
+  data.favorites = fav.list;
+  const pls = data.playlists;
+  if (Array.isArray(pls)) {
+    pls.forEach((pl) => {
+      if (!pl || !Array.isArray(pl.songs)) return;
+      const r = dedupeSongs(pl.songs);
+      st.playlistSongsRemoved += r.removed;
+      pl.songs = r.list;
+    });
+  } else if (pls && typeof pls === 'object') {
+    Object.keys(pls).forEach((id) => {
+      const pl = pls[id];
+      if (!pl || !Array.isArray(pl.songs)) return;
+      const r = dedupeSongs(pl.songs);
+      st.playlistSongsRemoved += r.removed;
+      pl.songs = r.list;
+    });
+  }
+  return st;
+}
+
+function handleSync(req, res, url, method) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  if (method === 'GET') {
+    let raw = '';
+    try { raw = fs.readFileSync(SYNC_FILE, 'utf8'); } catch (e) { return send(res, 404, { ok: false, error: '尚未同步过' }); }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(raw);
+  }
+  const t0 = Date.now();
+  readBody(req).then((raw) => {
+    let obj;
+    try { obj = JSON.parse(raw); } catch (e) { return send(res, 400, { ok: false, error: 'JSON 解析失败' }); }
+    const tParse = Date.now();
+    let st = { favoritesRemoved: 0, playlistSongsRemoved: 0 };
+    try { st = sanitizeSync(obj); } catch (e) {}
+    const out = JSON.stringify(obj);
+    const tmp = SYNC_FILE + '.tmp';
+    fs.writeFileSync(tmp, out);
+    fs.renameSync(tmp, SYNC_FILE);
+    fs.writeFileSync(SYNC_FILE + '.meta.json', JSON.stringify({
+      updatedAt: new Date().toISOString(), bytes: out.length,
+    }));
+    console.log('[sync] put bytes=' + out.length + ' in=' + raw.length +
+      ' read_ms=' + (tParse - t0) + ' write_ms=' + (Date.now() - tParse) +
+      ' dedup_fav=' + st.favoritesRemoved + ' dedup_pl=' + st.playlistSongsRemoved +
+      ' total_ms=' + (Date.now() - t0));
+    return send(res, 200, { ok: true, bytes: out.length, removed: st, updatedAt: new Date().toISOString() });
+  }).catch((e) => send(res, 400, { ok: false, error: e.message }));
+}
+
+function handleSyncMeta(req, res, url) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  try { return send(res, 200, JSON.parse(fs.readFileSync(SYNC_FILE + '.meta.json', 'utf8'))); }
+  catch (e) { return send(res, 200, { updatedAt: null }); }
+}
+
+// ---------- 版本清单 ----------
+function handleManifest(req, res, url, method) {
+  if (method === 'PUT') {
+    if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+    return readBody(req).then((raw) => {
+      let j;
+      try { j = JSON.parse(raw); } catch (e) { return send(res, 400, { ok: false, error: 'JSON 解析失败' }); }
+      fs.writeFileSync(MANIFEST_FILE, JSON.stringify(j, null, 2));
+      return send(res, 200, { ok: true });
+    }).catch((e) => send(res, 400, { ok: false, error: e.message }));
+  }
+  try {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(fs.readFileSync(MANIFEST_FILE, 'utf8'));
+  } catch (e) {
+    return send(res, 404, { ok: false, error: '尚未发布清单' });
+  }
+}
+
+// ---------- APK 下载 ----------
+function handleApk(req, res) {
+  let st;
+  try { st = fs.statSync(APK_FILE); } catch (e) { return send(res, 404, 'APK 尚未发布'); }
+  res.writeHead(200, {
+    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Length': st.size,
+    'Content-Disposition': 'attachment; filename="CarLXMusic-android.apk"',
+    'Cache-Control': 'no-store',
+  });
+  fs.createReadStream(APK_FILE).pipe(res);
+}
+
+const server = http.createServer((req, res) => {
+  cors(res);
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch (e) { return send(res, 400, { ok: false, error: 'bad url' }); }
+  const p = url.pathname;
+  const m = req.method;
+
+  if (p === '/api/health') {
+    return send(res, 200, {
+      ok: true, service: 'carlx-api', uptime: Math.round(process.uptime()),
+      now: new Date().toISOString(),
+      apk: fs.existsSync(APK_FILE) ? fs.statSync(APK_FILE).size : 0,
+      lx: true,
+    });
+  }
+  if (p === '/api/diag' && m === 'POST') return handleDiagPost(req, res);
+  if (p === '/api/diag/list' && m === 'GET') return handleDiagList(req, res, url);
+  if (p === '/api/diag/get' && m === 'GET') return handleDiagGet(req, res, url);
+  if (p === '/api/sync') return handleSync(req, res, url, m);
+  if (p === '/api/sync/meta') return handleSyncMeta(req, res, url);
+  if (p === '/app-update.json') return handleManifest(req, res, url, m);
+  if (p === '/CarLXMusic-android.apk' && (m === 'GET' || m === 'HEAD')) return handleApk(req, res);
+
+  // 自建音源代理（v2.0.6）
+  if (p === '/api/lx/search' && m === 'GET') {
+    return handleLxSearch(res, url).catch((e) => send(res, 500, { ok: false, error: String(e && e.message || e) }));
+  }
+  if (p === '/api/lx/url' && m === 'GET') {
+    return handleLxUrl(res, url).catch((e) => send(res, 500, { ok: false, error: String(e && e.message || e) }));
+  }
+  if (p === '/api/lx/lyric' && m === 'GET') {
+    return handleLxLyric(res, url).catch((e) => send(res, 500, { ok: false, error: String(e && e.message || e) }));
+  }
+  // v2.0.7：音频流反代 + 服务端直链探测
+  if (p === '/api/lx/audio' && (m === 'GET' || m === 'HEAD')) {
+    return handleLxAudio(req, res, url).catch((e) => send(res, 502, { ok: false, error: String(e && e.message || e) }));
+  }
+  if (p === '/api/lx/probe' && m === 'GET') {
+    return handleLxProbe(res, url).catch((e) => send(res, 500, { ok: false, error: String(e && e.message || e) }));
+  }
+
+  if (p === '/' || p === '/index.html') {
+    return send(res, 200, 'carlx-api is running\n\nget /api/health\n');
+  }
+  return send(res, 404, { ok: false, error: 'not found', path: p });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('carlx-api listening on ' + PORT + ' tokenSet=' + (!!TOKEN) + ' lx=on');
+});

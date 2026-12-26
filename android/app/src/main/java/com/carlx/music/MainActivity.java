@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
 
     private static final String LOCAL_URL = "file:///android_asset/index.html";
     private static final String PREFS = "carlx_prefs";
-    private static final String APP_VER = "2.0.5";
+    private static final String APP_VER = "2.0.7";
     private static final int REQ_STORAGE = 1;
     private static final int REQ_LOCATION = 2;
     private static final String KEY_PROXY_ON = "proxy_on";
@@ -174,6 +174,26 @@ public class MainActivity extends Activity {
             public void openUrl(final String url) {
                 runOnUiThread(new Runnable() {
                     @Override public void run() { openExternal(url); }
+                });
+            }
+
+            /**
+             * v2.0.7：应用内下载更新包，下载完成后自动拉起系统安装器。
+             * 旧版「立即更新」只是把 APK 地址丢给系统浏览器，车机没有浏览器或
+             * 浏览器下载目录找不到文件时等于没法更新（用户最后只能 U 盘拷）。
+             * 这里改用系统 DownloadManager：后台下载、通知栏可见、完成后
+             * 用 DownloadManager 自己的 content:// URI 触发安装（不需要 FileProvider）。
+             */
+            @JavascriptInterface
+            public void downloadApk(final String url, final String fileName) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            startApkDownload(url, fileName);
+                        } catch (Throwable t) {
+                            toast("下载启动失败：" + t.getClass().getSimpleName() + " " + t.getMessage());
+                        }
+                    }
                 });
             }
 
@@ -317,6 +337,56 @@ public class MainActivity extends Activity {
         proxyOn = p.getBoolean(KEY_PROXY_ON, false);
         proxyHost = p.getString(KEY_PROXY_HOST, "");
         proxyPort = p.getInt(KEY_PROXY_PORT, 7890);
+    }
+
+    /**
+     * v2.0.7：用系统 DownloadManager 下载更新包，完成后自动拉起安装器。
+     * 不依赖浏览器、不需要 FileProvider，也不写私有目录（避免用户找不到文件）。
+     */
+    private void startApkDownload(final String url, final String fileName) {
+        if (url == null || url.length() == 0) { toast("更新地址缺失"); return; }
+        final android.app.DownloadManager dm =
+                (android.app.DownloadManager) getSystemService(android.content.Context.DOWNLOAD_SERVICE);
+        if (dm == null) { toast("系统下载服务不可用，已改用浏览器"); openExternal(url); return; }
+        String name = fileName == null || fileName.length() == 0 ? "CarLXMusic-update.apk" : fileName;
+        if (!name.toLowerCase(Locale.US).endsWith(".apk")) name = name + ".apk";
+        try {
+            android.app.DownloadManager.Request r =
+                    new android.app.DownloadManager.Request(Uri.parse(url));
+            r.setTitle("CarLXMusic 更新");
+            r.setDescription("正在下载 " + name);
+            r.setMimeType("application/vnd.android.package-archive");
+            r.setNotificationVisibility(
+                    android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            r.setAllowedOverMetered(true);
+            r.setAllowedOverRoaming(true);
+            final long id = dm.enqueue(r);
+
+            android.content.BroadcastReceiver recv = new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, Intent i) {
+                    long got = i.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                    if (got != id) return;
+                    try { c.unregisterReceiver(this); } catch (Throwable ignore) {}
+                    try {
+                        Uri apkUri = dm.getUriForDownloadedFile(id);
+                        if (apkUri == null) { toast("下载失败，请检查网络后重试"); return; }
+                        Intent it = new Intent(Intent.ACTION_VIEW);
+                        it.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(it);
+                    } catch (Throwable t) {
+                        toast("无法拉起安装：" + (t.getMessage() == null ? "未知错误" : t.getMessage()));
+                    }
+                }
+            };
+            registerReceiver(recv,
+                    new android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+            toast("已开始下载更新包，完成后自动弹出安装");
+        } catch (Throwable t) {
+            toast("下载启动失败，已改用浏览器：" + (t.getMessage() == null ? "" : t.getMessage()));
+            openExternal(url);
+        }
     }
 
     /** v2.0.1：把任何 Throwable 包装成前端认识的 JSON，保证回调一定有内容 */
