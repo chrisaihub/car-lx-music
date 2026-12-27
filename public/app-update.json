@@ -1,8 +1,8 @@
 {
-  "version": "2.0.9",
-  "versionCode": 209,
+  "version": "2.0.10",
+  "versionCode": 210,
   "apkUrl": "https://carlx.chrishub.top/CarLXMusic-android.apk",
   "size": 0,
   "sha256": "",
-  "changelog": "v2.0.9：修「2.0.0 能听、升级后一直搜不到 / 播不了」的历史遗留。核查确认：2.0.0 与 2.0.8 的音源脚本是同一套（46 个，本版 47 个只多了自建源），lx-runtime 在 2.0.0→2.0.5 完全未变——所以不是音源退化，而是 v2.0.4/v2.0.5 新增的音源测速 applySpeedResult() 会按「最快源×2」阈值自动关闭大批音源并写进本地设置，v2.0.6 起只停用了自动关源，却从不恢复已经被关掉的源(ensureNewScriptsEnabled 只补新增脚本)，于是即使后面修好运行时（lx.utils、Promise.any），大部分脚本仍停在关闭状态。本版做一次性迁移：从旧设置版本升级上来时把音源开关恢复为「全部启用」，并把「已启用脚本/来源数」纳入诊断报告与启动日志，以后一眼就能看出是不是被关了。单测 5/5：旧设置恢复全部启用，本版用户手动关闭的选择被尊重。"
+  "changelog": "v2.0.10：修「网页/模拟器能播、车机播不了」的共因。诊断在网页版、模拟器、车机一致出现「脚本 47 / 执行成功 0 / 加载失败 无 / 可用来源 0」。真因是 lx-runtime 为每个音源脚本创建以 window 为原型的 scope 后执行 scope.name = 脚本名，命中 Window 的 name 访问器 setter，抛 TypeError: Illegal invocation；该行位于脚本执行的 try 之外，异常只被 app.js 的 catch 静默 console.error，不进入加载统计，诊断因此显示「失败 无、来源 0」。本版改用 defineProperty 创建自有属性绕开访问器，window.lx 的临时替换同样改为 defineProperty 并在 finally 按描述符还原；同时把宿主层加载异常写入诊断报告。另将酷我→网易云同曲映射候选数从 10 提到 30。"
 }
