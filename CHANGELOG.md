@@ -1,0 +1,374 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: c1bee0fe32bcc558a94d05805cc22308_5f4c8424013a11f29b6352540072b1e8
+    ReservedCode1: K8rszqg2PCEybdymQT+7MrZxcuoonM6CzeotvIxNi16FaJJ8ne1zeXW3fv0s6vCdQD+hrtJO76vcK8S2r3wxkewkldn6ksXAn7J5nKB8+N/5rEQfiLmVis+OoSXjkStCgDAIqje+U5lPgoVdUF67p81NkG/n5Y/66HTJRr8pUz13eAEN7b/oNJfrKPg=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: c1bee0fe32bcc558a94d05805cc22308_5f4c8424013a11f29b6352540072b1e8
+    ReservedCode2: K8rszqg2PCEybdymQT+7MrZxcuoonM6CzeotvIxNi16FaJJ8ne1zeXW3fv0s6vCdQD+hrtJO76vcK8S2r3wxkewkldn6ksXAn7J5nKB8+N/5rEQfiLmVis+OoSXjkStCgDAIqje+U5lPgoVdUF67p81NkG/n5Y/66HTJRr8pUz13eAEN7b/oNJfrKPg=
+---
+
+
+
+# CHANGELOG
+
+## [2026-12-27] v2.0.11：修「车机上点检查更新没反应」——串行拉清单最坏 22 秒才回话
+
+车机停在 v2.0.6，「检查更新」按下去没有任何反应。逐层排查后确认这不是按钮没绑上，而是**等待期间界面几乎不动**：
+
+- 按钮绑定本身正常：`index.html` 的 `id="btn-check-update"` 与 `app.js` 的 `$('#btn-check-update')` 完全对得上，`bindEvents()` 位于 `boot()` 音源 `try/catch` 之外，音源全崩也不会跳过绑定。
+- 原生桥也正常：`MainActivity.httpRequest` 自 v2.0.1 起任何异常都会回一次 JS，`bridgeHttp` 另有 `timeout+3000ms` 兜底，不会永久卡死。
+- 真正的问题是**串行**：`fetchUpdateManifest()` 依次请求「自有服务」和「GitHub raw」，每个 8s 请求 + 3s 桥兜底，**最坏 22 秒**才有结果。这 22 秒里界面只有一行小字停在「正在检查…」，车机上等同于按了没反应。
+- 另一个独立症状：v2.0.6 的「立即更新」是 `openUpdateUrl()` → `NativeBridge.openUrl` → **车机没有系统浏览器**，点了必然静默无响应。该路径在 v2.0.7 已改为应用内 DownloadManager 下载并自动拉起安装器。
+
+### 本版改动
+
+1. **清单源并行竞速**：两个源同时发起，谁先返回 `version` 用谁，最坏等待从 22s 降到 11s（Node 实测：`22002ms → 11001ms`）。
+2. **点击即时反馈**：按下瞬间 `toast('正在检查更新…')` 并把按钮置灰，完成/失败各给一句 toast，不再只依赖一行小字。
+3. **防重复点击**：`updateChecking` 互斥，连点不会让多个请求互相覆盖界面文字。
+4. **`<label>` 绑定**：给「检查更新」文字标签补 `for="btn-check-update"`，点到文字也能触发。
+5. **版本串统一**：`APP_UA` 与断网兜底清单从滞留的 `2.0.9` 更正为 `2.0.11`。
+
+### 验证
+
+Node 探针（acorn 抽取 `fetchUpdateManifest`/`checkUpdate` 真实函数体，三种桥接场景）：
+
+| 场景 | v2.0.10 | v2.0.11 |
+|---|---|---|
+| 原生桥永不回调 | 22002 ms，两源各 11s 串行超时 | **11001 ms**，并行超时，明细齐全 |
+| 桥回调网络错误 | 44 ms，返回失败 | 21 ms，返回失败 |
+| 桥回调 200 清单 | 20 ms，识别成功 | 20 ms，识别成功 |
+
+APK：435,172 B，versionCode 211 / versionName 2.0.11，签名 `8534856b...4ef6c8`（与原固定签名一致，可直接覆盖安装），SHA256 `95b4928ce917b6a15a634f9d9a84758665f1f539ff802ef1646f1930d5512e77`。
+
+## [2026-12-27] v2.0.10：找到「网页/模拟器能播、车机播不了」的共因——每个音源脚本都在执行前就崩了
+
+用户明确反馈「模拟器上或者网页上都能正常播放，就是到车里不行」。拉取线上诊断后发现：**网页版（QQBrowser/Chrome 146）、模拟器（vivo V2366GA / Android 15 / Chrome 110）两份报告的结论完全一致**，并不是车机独有：
+
+```
+脚本总数: 47 / 执行成功: 0 / 注册成功: 0 / 可用来源: 0
+加载失败: 无
+执行成功但未注册任何来源 20 个：ChrisHub自建源.js | HYWmusic_... | HelloWorld音源...
+启用状态: 脚本 47/47 · 来源 0/0
+```
+
+「执行成功 0」而「加载失败 无」是自相矛盾的，说明异常根本不在 `loadScript` 内部的 try 里。
+
+### 真因：`scope.name = ...` 每次都在 try 之外抛 TypeError
+
+`lx-runtime.js` 为每个音源脚本建独立作用域：
+
+```js
+const scope = Object.create(realGlobal);   // realGlobal === window
+scope.name = scriptInfo.name || name;      // ← 这里
+```
+
+`window.name` 是 Window 上的**访问器属性**，其 setter 内部要求 `this` 是真正的 Window 实例。对以 window 为原型的派生对象赋值时，原型链上的 setter 被调用、`this` 却是 `scope`，于是抛：
+
+```
+TypeError: Illegal invocation
+```
+
+这行位于 `loadScript` 的 `try` 之前，异常直接冒泡到 `app.js` 的 `catch (e) { console.error('加载音源失败', ...) }` —— **只进浏览器控制台，不进 `loadStat.failed`**。所以诊断永远显示「失败 无、来源 0」，把真因完整掩盖了。
+
+Node 里模拟时 `window` 是普通对象、没有这个访问器，因此本地一直「46 成功 / 44 注册」，线下验证全绿却与真机不符。
+
+### 最小复现（真浏览器实测）
+
+```
+A 赋值 name        -> 抛错 TypeError: Illegal invocation
+B defineProperty   -> 成功 name=demo-script
+赋值 lx/env/global/process/Buffer/require -> 均正常
+```
+
+只有 `name` 一个属性有问题，其余赋值无害——因此修复面很小。
+
+### 修复内容
+
+| 文件 | 改动 |
+|---|---|
+| `public/lx-runtime.js` | scope 的所有自有属性改用 `Object.defineProperty` 创建，绕开原型链访问器；`window.lx` 的临时替换同样改为 `defineProperty`，并在 `finally` 按原属性描述符还原（宿主注入访问器时也不会再炸） |
+| `public/app.js` | 新增 `state.appLoadErrors`，把宿主层（`loadScript` 之外）的异常写入诊断报告；诊断新增「宿主层加载异常」段 |
+| `deploy/carlx-api/server.js` | 酷我→网易云同曲映射候选数 10 → 30（前 10 条常全是翻唱），失败信息带上候选条数，便于区分「搜索无结果」与「有结果但歌手对不上」 |
+| 版本号 | `AndroidManifest` 210 / 2.0.10、`MainActivity.APP_VER`、`index.html`、`app.js` 同步 |
+
+`SETTINGS_VER` 保持 209 不动：v2.0.9 已做过一次「音源开关恢复全部启用」迁移，本版不应再重置用户手动关闭的选择。
+
+### 影响范围
+
+v2.0.7 引入 per-script scope 起，**所有真实浏览器环境**（网页、模拟器、车机）都是 0 可用来源。历史诊断里 2.0.5 时代的「46/38/36/187」是引入该逻辑之前的数字。
+
+### 产物与验证
+
+- APK：`435,172 B` / versionCode 210 / versionName 2.0.10 / SHA256 `9c30e27f960b529b6910196ee45c2948dc454a49170c68a7374e8528b8403163` / MD5 `7059e72694d4df3c405fe6f3898cfea6`
+- 签名证书 SHA-256：`8534856bb2435a724182c18700092b3561899617eba5acab4044e7cced4ef6c8`（与固定签名一致，可直接覆盖安装）
+- APK 内资源校验：`app.js` 含 `APP_VERSION = '2.0.10'` 与 `appLoadErrors`、`lx-runtime.js` 含 defineProperty 修复、`index.html` 为 v2.0.10、`sources-bundle.js` 47 条
+- 清单：`aapt2 dump badging` → `versionCode='210' versionName='2.0.10'`
+- 线上：完整下载 435172 B / 2.46s / 哈希匹配；`Range: bytes=100000-100999` → `HTTP 206`、`Content-Range: bytes 100000-100999/435172`
+- 服务端：`docker restart carlx-api` 后容器 Up
+
+## [2026-12-26] v2.0.9：找到「2.0.0 能听、升级后一直播不了」的真因——音源被历史测速自动关掉了
+
+用户反馈「我之前 2.0.0 版本是可以听的」，此前把问题归到「第三方音源失效」。这条信息推翻了该结论，逐版本比对后定位到真正被忽略的一层。
+
+### 版本比对结果：音源与运行时对 2.0.0 → 2.0.5 完全没变
+
+| 构建 | sources-bundle.js | lx-runtime.js | app.js |
+| --- | --- | --- | --- |
+| 2.0.0（12/19） | `1c10d8f73ade` | `ab1b339c2a19` | `65ad1cc3b761` |
+| 2.0.5（12/25） | `1c10d8f73ade`（**同一份**） | `ab1b339c2a19`（**同一份**） | `1e7deea2dfe8` |
+| 2.0.8 | `04bb34976b86` | `c1d8c1609c8d` | `91d6d347bf8c` |
+
+2.0.0 与 2.0.8 的音源脚本是同一套 46 个（2.0.8 的 47 个只多了 `ChrisHub自建源.js`）。既然包内音源一模一样，「2.0.0 能听、之后不能听」就不可能是音源退化。
+
+### 真因：`applySpeedResult()` 把音源批量关掉并写进 localStorage，之后谁也没再打开
+
+| 版本 | `applySpeedResult` | `testSourceSpeed` | `enabledScriptIds` 自动写入 |
+| --- | --- | --- | --- |
+| 2.0.0 | 0 处（**没有测速功能**） | 0 处 | 无 |
+| 2.0.5 | 2 处（定义 + 调用） | 3 处 | **有，自动关源并持久化** |
+| 2.0.8 | 1 处（仅定义，已不调用） | 3 处 | 无（但不恢复） |
+
+故障链：
+
+1. 2.0.0 全新安装 → `enabledScriptIds = null` → **全部音源启用** → 能搜能播
+2. 2.0.4/2.0.5 新增音源测速，按「最快源 ×2」阈值自动关闭音源，并 `saveSettings()` 写进 localStorage；车机弱网、或关键词暂无结果时，接口通但没结果的源被判成失效
+3. 2.0.6 起停用自动关源（只展示结果），但**从不恢复已经被关掉的源**；`ensureNewScriptsEnabled()` 只补「本次新增脚本」，对已被关闭的老脚本无效
+4. 2.0.7/2.0.8 修好了 `lx.utils` 与 `Promise.any`，脚本"能加载了"，但**能加载 ≠ 被启用** —— 大部分脚本仍停在关闭状态，于是依旧「搜不到、播不了」
+
+这解释了 v2.0.7 车机诊断里「187 个来源可用，实测只有 ChrisHub +25、酷我 +2 有结果」的怪象：注册数是全量，实际参与搜索的只有被启用的少数几个。
+
+### 修复
+
+1. **音源开关一次性迁移**（`SETTINGS_VER = 209`）：从旧设置版本升级上来时，`loadSettings()` 把 `enabledScriptIds` 恢复为 `null`（全部启用），并记录原设置版本号 `srcResetFromVer` 进诊断。本版用户手动关闭的选择不会被重置。
+2. **把「启用状态」纳入诊断**：新增 `reportSourceEnableStat()`，启动日志与诊断报告输出「启用状态: 脚本 x/47 · 来源 y/233」，低于总数时直接提示「有脚本处于关闭状态，搜不到歌时先看这里」。
+3. 版本号 `2.0.8(208)` → `2.0.9(209)`，`APP_UA` 同步。
+
+### 验证
+
+| 项 | 结果 |
+| --- | --- |
+| 开关迁移单测（抽取 `loadSettings` 函数体，vm 实跑） | **5/5 通过**：旧设置(无ver)+仅3个脚本 → 恢复全部启用；旧设置未动过开关 → 保持；新版(ver=209)手动关闭 → 保留用户选择；ver=205 部分启用 → 迁移；新版全部启用 → 保持 |
+| `node --check` 语法 | 通过 |
+| APK 内资源校验 | 18 项全过（版本号 2.0.9 / UA / SETTINGS_VER / 迁移逻辑 / saveSettings 写 ver / reportSourceEnableStat / 启动调用 / 诊断行 / index.html / bundle 47 源 / 7 处 Promise.any / lx-utils / installPolyfills） |
+| 原生壳 `APP_VER` | dex 内已是 `2.0.9`，无 `2.0.8` 残留（首轮构建漏改，与 v2.0.7 同一个坑，已重建） |
+| 签名证书 SHA-256 | `8534856bb2435a724182c18700092b3561899617eba5acab4044e7cced4ef6c8`（与历史一致，可覆盖安装） |
+
+### 产物
+
+- APK：435,172 B，versionCode 209 / versionName 2.0.9
+- SHA256：`57736fa751e8fad50eb61e1e966d96d131abc89b1ed6899fca4bb705beecf6cc`
+- MD5：`43d0862976b4c76347f0f7ce6d322b58`
+- 线上 `/app-update.json`：version 2.0.9 / code 209 / size 435172 / 真实 sha256
+- 线上 APK 完整下载校验：435172 B / 5.46s / 79.6 KB/s / 哈希 PASS
+
+### 顺带记录
+
+- 部署期间 `carlx.chrishub.top` 公网下载一度 0 字节卡死（cloudflared 在 `14:16Z` 报 QUIC `timeout: no recent network activity` 后重连 lax13），链路恢复后重测 79.6 KB/s 正常，非应用侧问题。
+- 备份：远端 `CarLXMusic-android-2.0.8.apk.bak`、`app-update.json.bak-2.0.9pre`；本地 `temp/backup-209/`。
+
+### 回滚
+
+- APK：`cp data/CarLXMusic-android-2.0.8.apk.bak data/CarLXMusic-android.apk`
+- 清单：`cp data/app-update.json.bak-2.0.9pre data/app-update.json`
+- 源码：`temp/backup-209/app.js.bak-208`、`AndroidManifest.xml.bak-208`
+
+
+## [2026-12-26] v2.0.8：能搜到、点了播不了的第二真因——车机 WebView 缺 ES2021 运行时
+
+v2.0.7 修完「脚本加载即崩」后，加载层从 38/47 提到 46/47，但播放仍可能失败。继续按层排查播放链路，发现**加载层正常、搜索层正常、播放取链层失败**，根因与音源本身无关。
+
+### 真因：音源 bundle 里有 7 处取链主路径调用 `Promise.any`，而车机 Chrome 74 没有这个 API
+
+`Promise.any` 是 Chrome 85+ 才有的 API。车机 WebView 固定为 Chrome 74 内核，调用时抛 `TypeError: Promise.any is not a function`；音源脚本内部用 `try/catch` 包住，异常被吞掉后统一改写成「所有API均失败」或「未找到可用fallback链」，最终在界面表现为「无法播放」。
+
+出现位置（`public/sources/` 中 8 个脚本，bundle 内共 7 处调用）：
+
+| 脚本 | 用途 |
+| --- | --- |
+| stellarwave-v4.0.2.js | 音源 API 竞速取链 |
+| 非常刀 v5.js | 后端链竞速取链 |
+| 西瓜聚合.js | 多后端并发取链 |
+| 回避聚合V0.0.1.js | 回退链竞速 |
+| 栖弦Dev1.1.2蛊.js | 平台回退链 |
+| 全豆要-聚合音源-V4.1.js | 竞速取链 |
+| HelloWorld音源(中秋快乐).js | 并发取链 |
+| stellarwave-v0.0.14.js | 并发取链 |
+
+### 修复：`lx-runtime.js` 注入 12 项 ES 运行时垫片
+
+垫片在音源脚本加载前执行，全部用 ES5 写法（避免垫片自身在老内核报语法错）：
+
+`Promise.any`、`Promise.allSettled`、`AggregateError`、`String.prototype.replaceAll`、`Array.prototype.at`、`String.prototype.at`、`Array.prototype.findLast`、`Array.prototype.findLastIndex`、`Object.hasOwn`、`Object.fromEntries`、`queueMicrotask`、`structuredClone`、`globalThis`（兜底）。
+
+垫片结果写入 `window.__LX_POLYFILLS__`，便于诊断上报。
+
+### 验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 垫片单元测试（Chrome74 模拟环境） | **15/15 通过**（Promise.any 竞速/全失败 AggregateError.errors/空数组、allSettled、replaceAll 字符串与函数、Array.at、findLast(Index)、Object.hasOwn、fromEntries、structuredClone、queueMicrotask） |
+| 47 个音源脚本加载统计（删除全部新 API 的模拟环境） | 46 成功 / 44 注册 / 233 来源，**与原生 Node 环境完全一致**（零回归） |
+| 对照：v2.0.6 客户端运行时（无 utils 注入） | 38 成功 / 36 注册 / 188 来源 / 失败 9，与车机诊断 38/36/187/9 吻合，模拟环境可信 |
+| APK 内资源校验 | 12 项全过（版本号、垫片存在、utils 注入、铭牌、bundle 7 处 Promise.any） |
+| 签名 | 证书 SHA-256 `8534856b…ef6c8` 与历史一致，可覆盖安装 |
+
+### 产物
+
+- APK：435,172 B，versionCode 208 / versionName 2.0.8
+- SHA256：`9a792d8c80f1996fdaac930df413833e93285fe59bacaf71f683c278df038886`
+- MD5：`6ba4d6dbe10a3cdac20fba33711d0e19`
+- 线上清单与包完整下载校验：均 PASS
+
+## [2026-12-26] v2.0.7：不是「音源失效」，是运行时缺能力 + 酷我直链降级
+
+用户反馈「车机仍提示无法播放 / 所有音源均失效，但电脑上洛雪能播同一批音源」，明确不认可粗颗粒度的「音源失效」结论。按其要求把故障拆到可定位的层级，最终找到两个互不相干、但叠加后表现为「全部不能播」的真因。
+
+### 真因一：9 个音源脚本在车机运行时缺 `lx.utils` / `lx.currentScriptInfo`
+
+| 项目 | 车机实测（v2.0.6 诊断 20261226-095727） |
+| --- | --- |
+| 脚本执行 | 47 个中成功 38，失败 9 |
+| 注册来源 | 36 个脚本注册、187 条来源 |
+| 失败信息 | 全部是 `Cannot read property 'crypto'/'buffer'/'name' of undefined` |
+
+失败脚本（lx-music-source V3.0、monster、公众号音源2、小熊猫、废材公社、無名、聚合API接口×2、墨澜）依赖洛雪**桌面版**运行时提供的能力：
+
+- `globalThis.lx.utils.crypto`：`md5` / `aesEncrypt` / `rsaEncrypt` / `randomBytes`
+- `globalThis.lx.utils.buffer`：`from` / `bufToString`
+- `globalThis.lx.currentScriptInfo`：`name` / `description`（部分脚本用它做防改名校验）
+
+桌面版是 Node 环境自带这些能力，车机 WebView(Chrome 74) 没有 → 脚本一加载就抛错、一个来源都不注册。**这就是「电脑上能播、车机上全挂」的差异点**，与「音源失效」无关。
+
+修复：新增 `public/lx-utils.js`，用纯 JS 实现 md5 / sha1 / AES(128/192/256, ECB/CBC, PKCS7) / RSA(PKCS#1 v1.5) / buffer 编解码，并在 `lx-runtime.js` 中注入 `utils`、`currentScriptInfo`（从脚本文档注释解析 `@name`/`@description` 等），同时补 `global`/`process`/`Buffer`/`require('crypto'|'buffer')` 与执行期 `window.lx` 切换。
+
+实测（Node 模拟同一运行时，47 个脚本全量加载）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| 脚本执行成功 | 38 | **46** |
+| 注册来源数 | 187 | **232** |
+| 失败脚本 | 9 | 1（`聚合API接口(decrypt)` 自身服务端已停服） |
+
+单元校验：md5/sha1/aes-128-cbc/aes-256-cbc/aes-128-ecb/buffer 编解码/RSA 往返共 16 项与 Node `crypto` 逐字节一致。
+
+### 真因二：酷我官方取链接口已整体降级为「固定占位曲」
+
+实测（同一时刻连续请求）：
+
+| rid | 曲目 | antiserver 返回 |
+| --- | --- | --- |
+| 118990 | 发如雪 | `.../n1/69/32/588957081.mp3` |
+| 228908 | 晴天 | `.../n1/69/32/588957081.mp3` |
+| 999999999 | 不存在 | `.../n1/69/32/588957081.mp3` |
+
+任意 rid 都返回同一首占位 mp3。这也解释了此前「点 A 放 B」的风险。修复策略：
+
+1. 取链加占位曲指纹识别（已知文件名 + 运行时动态识别「两个不同 id 解析到同一 URL」）。
+2. 酷我 rid 不再用于其他平台同 id 查询（id 空间独立），改为按「歌名 + 歌手」在网易云做**严格匹配**（歌名相近 + 歌手交集才算命中，宁可判无源也不播错歌），命中后走网易云 `outer/url` 取流，并缓存 6 小时映射。
+3. 搜索改双源合并（`platform=auto`）：网易云在前（可直接播放），酷我补充元数据更准的原唱，交错输出、按去重键合并。
+4. 保留自有域名音频反代 `/api/lx/audio`（Range/206），车机不再直连音乐站 CDN。
+
+### 其他修复
+
+5. **在线更新查不到新版本**：`isNewerVersion()` 此前把 `remote.versionCode`（安卓整数口径 206）与 `versionCodeOf('2.0.6')`（语义化口径 20006）混比，`206 > 20006` 永假。改为先比语义化 `version`，同口径时再比整数 code。
+6. **应用内下载安装**：原生新增 `downloadApk()`（系统 DownloadManager + 下载完成广播拉起安装器），设置页按钮改为「下载并安装」，不再依赖车机浏览器。
+7. **`APP_VER` 2.0.5 → 2.0.7**：此前原生壳版本未同步，导致 UA 与 `diagInfo.app` 一直报旧版本，误导排查。
+8. **报错颗粒度**：播放失败按阶段输出（取链超时 / 音源无取链能力 / 链接无效 / 音频网络错误 / 解码失败 / 加载超时），并列出每条已尝试途径；自检结论分「加载层 / 搜索层 / 播放层」。
+9. **音频路由设置**：新增 auto / 直链 / 反代三档，auto 为直链优先、失败自动换反代。
+10. **自检新增音频链路实测**：服务端 `/api/lx/probe` 验证上游直链 + 车机拉 `/api/lx/audio` 验证自有域名取流，两路合并判断是 CDN 问题还是车机问题。
+
+### 构建与发布核验
+
+| 项 | 值 |
+| --- | --- |
+| APK 大小 | 431,076 B（上一版 414,628 B） |
+| SHA256 | `5fa469c21239ed3811611566a6dbd4d293cb208001abcccdecbd182d15ac800e` |
+| versionCode / versionName | 207 / 2.0.7 |
+| 签名证书 SHA-256 | `8534856bb2435a724182c18700092b3561899617eba5acab4044e7cced4ef6c8`（与历史一致，可覆盖安装） |
+| 线上清单 | `/app-update.json` → version 2.0.7 / code 207 / size 431076 / 真实 sha256 |
+| APK 内嵌清单 | size=0、sha256=""（避免「清单记录自身哈希」悖论，实际校验以线上清单为准） |
+
+服务端 `carlx-api`：新增 `/api/lx/audio`、`/api/lx/probe`，`/api/lx/url` 支持 `proxy=1` 与 `name`/`singer` 入参；备份 `server.js.bak-2.0.7pre`、`server.js.bak-2.0.7agg`。
+
+### 回滚
+
+- 服务端：`cp server.js.bak-2.0.7pre server.js && docker restart carlx-api`
+- APK：`cp data/CarLXMusic-android-2.0.6.apk.bak data/CarLXMusic-android.apk`
+- 清单：`cp data/app-update.json.bak-2.0.6 data/app-update.json`
+
+## [2026-12-26] v2.0.6：车机搜不到歌的根因修复
+
+### 问题定位（依据车机诊断报告 carlx-diag-1798260063649 / 1798260090512）
+
+| 观测项 | 车机实测结果 | 判定 |
+| --- | --- | --- |
+| 版本 / 设备 | v2.0.5，BYD DiLink3.0，Android 10，WebView Chrome 74 | 正常 |
+| 网络 | baidu / carlx.chrishub.top 探测与 HTTP 均 200 | 正常 |
+| 音源加载 | 46 个脚本，执行成功 37，注册成功 35，可用来源 186 | 表面正常 |
+| 实测搜索 | 汽水 VIP 404、咪咕/酷我 未找到、网易云/QQ `UnknownHostException: api.qs.la` | **全部失败** |
+| 测速 | 三次「全部音源测速失败，保持原有设置」 | 失败 |
+| 歌词 | lrclib.net 多次 404 | 失败 |
+| 诊断上报 | `POST /api/diag` 两次 401「token 无效」 | 失败 |
+
+结论：不是没网、也不是音源没加载，而是**所有第三方音源的上游接口都已失效或域名解析不了**（`api.qs.la` 已 NXDOMAIN），诊断自检仍把它们判为「异常项 无」，掩盖了真实故障。
+
+### 变更内容
+
+1. **新增内置音源 `public/sources/ChrisHub自建源.js`**：搜索 / 播放直链 / 歌词全部走自有后端，不再依赖第三方域名。
+2. **服务端 `carlx-api` v2.0.6**：新增 `/api/lx/search`、`/api/lx/url`、`/api/lx/lyric`（酷我为主、网易云兜底，含伪 JSON 兼容与歌词定位）；`/api/diag` POST 取消 token 校验（读取侧仍校验）。
+3. **搜索改「先到先显示」**：原逻辑 `Promise.all` 必须等最慢音源超时（最长 25s）才渲染；现改为工作池（并发 16）+ 单源 12s 截断 + 增量渲染（节流 800ms）+ 自建源优先 + 搜索序号丢弃过期结果。
+4. **测速不再自动关闭音源**：`applySpeedResult()` 停用，改为只展示结果；避免弱网下把可用源批量关掉、越测越少。
+5. **测速关键词** `测试` → `晴天`。
+6. **新增音源脚本默认启用**（`ensureNewScriptsEnabled()`），老用户的历史开关设置不会挡住新源。
+7. 版本号 `2.0.5(205)` → `2.0.6(206)`，`APP_UA` 同步。
+
+### 构建与发布核验
+
+- APK：`CarLXMusic-android.apk`，414,628 B，SHA256 `3482344262841a5728fae3af7f7c9f0f9065466a57d891f5b7b07a7a5d71e796`
+- 签名证书 SHA-256 `8534856BB2435A724182C18700092B3561899617EBA5ACAB4044E7CCED4EF6C8`（与 2.0.5 一致，可覆盖安装）
+- versionCode 206 / versionName 2.0.6
+- 音源 bundle：47 个脚本，语法降级 es2019 全部通过（车机 Chrome 74 可解析）
+- 端到端模拟（Node 模拟车机 NativeBridge + IPv4 + UA）：搜索「晴天」返回 25 条，首条 `228908 / 叶惠美`，直链 Range 校验 HTTP 206 `audio/mpeg`，歌词返回 65 行 LRC
+
+### 回滚方式
+
+- APK：`android/build-206-r3/CarLXMusic-android-2.0.6-draft.apk`（上一版 2.0.6 草稿）与 `android/build-205-1225222429/CarLXMusic-android-2.0.5.apk`
+- 服务端：树莓派 `/home/chris/data/carlx-api/server.js.bak-2.0.5`（回退后 `docker restart carlx-api`）
+- 线上数据：树莓派 `/home/chris/data/carlx-api/data/backup-2.0.5-20261226-135817/`
+
+---
+
+## [2026-12-26] CI 自动构建恢复
+
+### 变更内容
+
+- 仓库 Actions Secrets 已写入固定签名凭据：
+  - `CARLX_KEYSTORE_B64`（`android/signing/keystore_b64.txt`，3456 字符，解码 2590 字节，与 `carlx-release.p12` 逐字节一致）
+  - `CARLX_KEYSTORE_PASS`（固定签名口令）
+- `.github/workflows/build.yml` 恢复 `push` 触发（`branches: [main]`），保留 `workflow_dispatch` 手动触发；触发路径仍限定为工作流、网页源码、Android 源码与构建脚本相关文件。
+- 顶部注释更新为「push 自动构建已恢复」，说明 Secrets 已于 2026-12-26 配置。
+
+### 构建验证
+
+| 序号 | Run ID | 触发方式 | 提交 | 结果 |
+| --- | --- | --- | --- | --- |
+| 1 | 51813154109 | workflow_dispatch | 4998f69e | 失败（Secrets 为空，签名步骤中止） |
+| 2 | 51871707841 | workflow_dispatch | 4998f69e | 成功，全部 11 步通过 |
+| 3 | 51875671514 | push（本次提交） | 8ad0626c | 成功，全部 11 步通过 |
+
+CI 产物核验（run 51871707841）：
+
+- 版本：`versionCode 205` / `versionName 2.0.5` / `package com.carlx.music`
+- 签名证书主体：`CN=CarLXMusic, O=Car, C=CN`
+- 证书 DER SHA-256：`8534856BB2435A724182C18700092B3561899617EBA5ACAB4044E7CCED4EF6C8`（与固定证书一致）
+- APK 含 v2/v3 签名块，`META-INF/CARLX.RSA` 存在
+
+### 回滚方式
+
+- 撤销自动构建：把 `.github/workflows/build.yml` 中 `push:` 段重新注释，仅保留 `workflow_dispatch`。
+- 撤销 Secrets：仓库 Settings → Secrets and variables → Actions 删除 `CARLX_KEYSTORE_B64`、`CARLX_KEYSTORE_PASS`。
+- 文件级回滚：`git revert e14ed2b`（本地）/ `git revert 8ad0626c`（远端提交对象）。
+*（内容由AI生成，仅供参考）*
+*（内容由AI生成，仅供参考）*

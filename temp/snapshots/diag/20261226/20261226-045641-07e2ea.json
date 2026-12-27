@@ -1,0 +1,10 @@
+{
+  "id": "20261226-045641-07e2ea",
+  "receivedAt": "2026-12-26T04:56:41.993Z",
+  "version": "2.0.6",
+  "ua": "selftest",
+  "loadStat": {
+    "sources": 186
+  },
+  "report": "public-selftest"
+}

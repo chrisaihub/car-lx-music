@@ -1,0 +1,712 @@
+[
+ {
+  "path": ".gitignore",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\.gitignore",
+  "size": 623
+ },
+ {
+  "path": "CHANGELOG.md",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\CHANGELOG.md",
+  "size": 25825
+ },
+ {
+  "path": "CarLXMusic-android.apk",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\CarLXMusic-android.apk",
+  "size": 435172
+ },
+ {
+  "path": "CarLXMusic-android.apk.idsig",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\CarLXMusic-android.apk.idsig",
+  "size": 5535
+ },
+ {
+  "path": "LICENSE",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\LICENSE",
+  "size": 1088
+ },
+ {
+  "path": "README.md",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\README.md",
+  "size": 24121
+ },
+ {
+  "path": "SIGNING.md",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\SIGNING.md",
+  "size": 7539
+ },
+ {
+  "path": "app-update-online-209.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\app-update-online-209.json",
+  "size": 1171
+ },
+ {
+  "path": "build-apk-208.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk-208.ps1",
+  "size": 5207
+ },
+ {
+  "path": "build-apk-210.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk-210.ps1",
+  "size": 5006
+ },
+ {
+  "path": "build-apk-210b.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk-210b.ps1",
+  "size": 4384
+ },
+ {
+  "path": "build-apk-210c.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk-210c.ps1",
+  "size": 4280
+ },
+ {
+  "path": "build-apk-211.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk-211.ps1",
+  "size": 4282
+ },
+ {
+  "path": "build-apk.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk.ps1",
+  "size": 5082
+ },
+ {
+  "path": "build-apk.sh",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk.sh",
+  "size": 3997
+ },
+ {
+  "path": "build-apk_20261226_130306_450.ps1",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build-apk_20261226_130306_450.ps1",
+  "size": 4034
+ },
+ {
+  "path": "build210.log",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build210.log",
+  "size": 38
+ },
+ {
+  "path": "build210c.log",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build210c.log",
+  "size": 404
+ },
+ {
+  "path": "build210d.log",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\build210d.log",
+  "size": 404
+ },
+ {
+  "path": "cloudflare-worker.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\cloudflare-worker.js",
+  "size": 14836
+ },
+ {
+  "path": "gen-sources-bundle.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\gen-sources-bundle.js",
+  "size": 2587
+ },
+ {
+  "path": "package-lock.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\package-lock.json",
+  "size": 15087
+ },
+ {
+  "path": "package.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\package.json",
+  "size": 671
+ },
+ {
+  "path": "server.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\server.js",
+  "size": 9397
+ },
+ {
+  "path": "sync-web.sh",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\sync-web.sh",
+  "size": 1191
+ },
+ {
+  "path": "test-apk-path.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\test-apk-path.js",
+  "size": 2791
+ },
+ {
+  "path": "test-e2e.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\test-e2e.js",
+  "size": 4399
+ },
+ {
+  "path": "public/app-update.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\app-update.json",
+  "size": 955
+ },
+ {
+  "path": "public/app.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\app.js",
+  "size": 152427
+ },
+ {
+  "path": "public/index.html",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\index.html",
+  "size": 12855
+ },
+ {
+  "path": "public/lx-runtime.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\lx-runtime.js",
+  "size": 22135
+ },
+ {
+  "path": "public/lx-utils.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\lx-utils.js",
+  "size": 18541
+ },
+ {
+  "path": "public/privacy.html",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\privacy.html",
+  "size": 5079
+ },
+ {
+  "path": "public/style.css",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\style.css",
+  "size": 26132
+ },
+ {
+  "path": "public/sources/ChrisHub自建源.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\ChrisHub自建源.js",
+  "size": 5792
+ },
+ {
+  "path": "public/sources/gdstudio音乐源 v1.0.1（仅支持网易）.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\gdstudio音乐源 v1.0.1（仅支持网易）.js",
+  "size": 8993
+ },
+ {
+  "path": "public/sources/HelloWorld音源(中秋快乐).js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\HelloWorld音源(中秋快乐).js",
+  "size": 21965
+ },
+ {
+  "path": "public/sources/Huibq v1.2.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\Huibq v1.2.0.js",
+  "size": 2816
+ },
+ {
+  "path": "public/sources/huibq.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\huibq.js",
+  "size": 2816
+ },
+ {
+  "path": "public/sources/HYWmusic_公益版-lx_v1.3.0（QQ音乐修复中）.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\HYWmusic_公益版-lx_v1.3.0（QQ音乐修复中）.js",
+  "size": 24170
+ },
+ {
+  "path": "public/sources/HYWmusic_公益版-lx_v1.3.2.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\HYWmusic_公益版-lx_v1.3.2.js",
+  "size": 24727
+ },
+ {
+  "path": "public/sources/HYWmusic_公益版V1.2.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\HYWmusic_公益版V1.2.0.js",
+  "size": 12375
+ },
+ {
+  "path": "public/sources/lx-music-source V3.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\lx-music-source V3.0.js",
+  "size": 10891
+ },
+ {
+  "path": "public/sources/monster.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\monster.js",
+  "size": 11571
+ },
+ {
+  "path": "public/sources/nya.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\nya.js",
+  "size": 4623
+ },
+ {
+  "path": "public/sources/stellarwave-v0.0.14.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\stellarwave-v0.0.14.js",
+  "size": 49794
+ },
+ {
+  "path": "public/sources/stellarwave-v4.0.2.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\stellarwave-v4.0.2.js",
+  "size": 76028
+ },
+ {
+  "path": "public/sources/xinghai-music-sourcev2.3.20.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\xinghai-music-sourcev2.3.20.js",
+  "size": 25257
+ },
+ {
+  "path": "public/sources/zhizun.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\zhizun.js",
+  "size": 10370
+ },
+ {
+  "path": "public/sources/全豆要-聚合音源-V4.1（酷狗挂了）.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\全豆要-聚合音源-V4.1（酷狗挂了）.js",
+  "size": 33481
+ },
+ {
+  "path": "public/sources/公众号音源2.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\公众号音源2.js",
+  "size": 10889
+ },
+ {
+  "path": "public/sources/回避聚合V0.0.1.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\回避聚合V0.0.1.js",
+  "size": 85168
+ },
+ {
+  "path": "public/sources/墨澜音乐源v2.4.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\墨澜音乐源v2.4.0.js",
+  "size": 126700
+ },
+ {
+  "path": "public/sources/安妮独家音源 v5.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\安妮独家音源 v5.js",
+  "size": 7198
+ },
+ {
+  "path": "public/sources/安妮独家音源 v7.01 洛雪兼容版.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\安妮独家音源 v7.01 洛雪兼容版.js",
+  "size": 21910
+ },
+ {
+  "path": "public/sources/小熊猫v1.1.1.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\小熊猫v1.1.1.js",
+  "size": 18941
+ },
+ {
+  "path": "public/sources/屿溪终章修复V1.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\屿溪终章修复V1.js",
+  "size": 13719
+ },
+ {
+  "path": "public/sources/幻音音源 v3.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\幻音音源 v3.js",
+  "size": 7625
+ },
+ {
+  "path": "public/sources/废材公社 内部源.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\废材公社 内部源.js",
+  "size": 19095
+ },
+ {
+  "path": "public/sources/收集の聚合接口.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\收集の聚合接口.js",
+  "size": 3020
+ },
+ {
+  "path": "public/sources/星尘音源 V1.1.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\星尘音源 V1.1.0.js",
+  "size": 77672
+ },
+ {
+  "path": "public/sources/星海音乐源 v3.2.22.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\星海音乐源 v3.2.22.js",
+  "size": 25947
+ },
+ {
+  "path": "public/sources/星海音乐源 v3.2.23.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\星海音乐源 v3.2.23.js",
+  "size": 26150
+ },
+ {
+  "path": "public/sources/杰翔聚合音源V2.3.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\杰翔聚合音源V2.3.0.js",
+  "size": 93661
+ },
+ {
+  "path": "public/sources/杰翔聚合音源V2.3.0（QQ用不了）.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\杰翔聚合音源V2.3.0（QQ用不了）.js",
+  "size": 93661
+ },
+ {
+  "path": "public/sources/栖弦Dev1.1.2蛊.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\栖弦Dev1.1.2蛊.js",
+  "size": 94130
+ },
+ {
+  "path": "public/sources/梓澄公益音源二代v1.2.3.4.5.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\梓澄公益音源二代v1.2.3.4.5.js",
+  "size": 3112
+ },
+ {
+  "path": "public/sources/椰子音源 春·清明.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\椰子音源 春·清明.js",
+  "size": 70020
+ },
+ {
+  "path": "public/sources/溯音音源_v1.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\溯音音源_v1.js",
+  "size": 18238
+ },
+ {
+  "path": "public/sources/無名v0.0.3.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\無名v0.0.3.js",
+  "size": 6535
+ },
+ {
+  "path": "public/sources/稳定版音源 v1.0.3.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\稳定版音源 v1.0.3.js",
+  "size": 3381
+ },
+ {
+  "path": "public/sources/统一音乐源.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\统一音乐源.js",
+  "size": 9550
+ },
+ {
+  "path": "public/sources/聚合API接口 (CF) v3.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\聚合API接口 (CF) v3.js",
+  "size": 1005
+ },
+ {
+  "path": "public/sources/聚合API接口(decrypt).js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\聚合API接口(decrypt).js",
+  "size": 4513
+ },
+ {
+  "path": "public/sources/聚合API接口2.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\聚合API接口2.0.js",
+  "size": 18804
+ },
+ {
+  "path": "public/sources/肥猫不肥.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\肥猫不肥.js",
+  "size": 9374
+ },
+ {
+  "path": "public/sources/裤佬SVIP音源(二改整合版) v3.0.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\裤佬SVIP音源(二改整合版) v3.0.0.js",
+  "size": 16505
+ },
+ {
+  "path": "public/sources/裤佬SVIP音源(二改整合版) v3.1.0.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\裤佬SVIP音源(二改整合版) v3.1.0.js",
+  "size": 23146
+ },
+ {
+  "path": "public/sources/西瓜聚合.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\西瓜聚合.js",
+  "size": 42834
+ },
+ {
+  "path": "public/sources/轻量音源_多源并行（酷我哇网易云无损+其他mp3）.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\轻量音源_多源并行（酷我哇网易云无损+其他mp3）.js",
+  "size": 26892
+ },
+ {
+  "path": "public/sources/非常刀 v5.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\public\\sources\\非常刀 v5.js",
+  "size": 18288
+ },
+ {
+  "path": "deploy/app-update.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\deploy\\app-update.json",
+  "size": 1393
+ },
+ {
+  "path": "deploy/carlx-api/server.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\deploy\\carlx-api\\server.js",
+  "size": 39964
+ },
+ {
+  "path": ".github/workflows/build.yml",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\.github\\workflows\\build.yml",
+  "size": 4051
+ },
+ {
+  "path": ".github/workflows/pages.yml",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\.github\\workflows\\pages.yml",
+  "size": 1449
+ },
+ {
+  "path": "icon/车机音乐图标.png",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\icon\\车机音乐图标.png",
+  "size": 209416
+ },
+ {
+  "path": "android/app/src/main/AndroidManifest.xml",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\android\\app\\src\\main\\AndroidManifest.xml",
+  "size": 1794
+ },
+ {
+  "path": "android/app/src/main/java/com/carlx/music/MainActivity.java",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\android\\app\\src\\main\\java\\com\\carlx\\music\\MainActivity.java",
+  "size": 35830
+ },
+ {
+  "path": "android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\android\\app\\src\\main\\res\\mipmap-xxhdpi\\ic_launcher.png",
+  "size": 45739
+ },
+ {
+  "path": "temp/chrome-out.txt",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\chrome-out.txt",
+  "size": 0
+ },
+ {
+  "path": "temp/cout2.txt",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\cout2.txt",
+  "size": 0
+ },
+ {
+  "path": "temp/dl-211.apk",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\dl-211.apk",
+  "size": 435172
+ },
+ {
+  "path": "temp/dom_ok.html",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\dom_ok.html",
+  "size": 0
+ },
+ {
+  "path": "temp/gen_update_test.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\gen_update_test.js",
+  "size": 2922
+ },
+ {
+  "path": "temp/online-app-update-211.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\online-app-update-211.json",
+  "size": 1024
+ },
+ {
+  "path": "temp/shot_ok.png",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\shot_ok.png",
+  "size": 68237
+ },
+ {
+  "path": "temp/shot_ok2.png",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\shot_ok2.png",
+  "size": 69600
+ },
+ {
+  "path": "temp/snapshot-manifest.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshot-manifest.json",
+  "size": 22789
+ },
+ {
+  "path": "temp/update_probe.js",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\update_probe.js",
+  "size": 14456
+ },
+ {
+  "path": "temp/backup-211/AndroidManifest.xml.bak-210",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\AndroidManifest.xml.bak-210",
+  "size": 1794
+ },
+ {
+  "path": "temp/backup-211/app-update.json.bak-210",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\app-update.json.bak-210",
+  "size": 979
+ },
+ {
+  "path": "temp/backup-211/app.js.bak-210",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\app.js.bak-210",
+  "size": 150878
+ },
+ {
+  "path": "temp/backup-211/CarLXMusic-android-2.0.10.apk",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\CarLXMusic-android-2.0.10.apk",
+  "size": 435172
+ },
+ {
+  "path": "temp/backup-211/CHANGELOG.md.bak-210",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\CHANGELOG.md.bak-210",
+  "size": 23289
+ },
+ {
+  "path": "temp/backup-211/index.html.bak-210",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\index.html.bak-210",
+  "size": 12832
+ },
+ {
+  "path": "temp/backup-211/README.md.bak-210",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\backup-211\\README.md.bak-210",
+  "size": 23817
+ },
+ {
+  "path": "temp/snapshots/diag/20261219/20261219-094904-5db684.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261219\\20261219-094904-5db684.json",
+  "size": 190
+ },
+ {
+  "path": "temp/snapshots/diag/20261226/20261226-045641-07e2ea.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261226\\20261226-045641-07e2ea.json",
+  "size": 193
+ },
+ {
+  "path": "temp/snapshots/diag/20261226/20261226-095327-fea85c.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261226\\20261226-095327-fea85c.json",
+  "size": 8122
+ },
+ {
+  "path": "temp/snapshots/diag/20261226/20261226-095727-418a6e.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261226\\20261226-095727-418a6e.json",
+  "size": 9454
+ },
+ {
+  "path": "temp/snapshots/diag/20261226/20261226-152357-297cf7.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261226\\20261226-152357-297cf7.json",
+  "size": 4475
+ },
+ {
+  "path": "temp/snapshots/diag/20261226/20261226-153927-a2b7fe.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261226\\20261226-153927-a2b7fe.json",
+  "size": 6302
+ },
+ {
+  "path": "temp/snapshots/diag/20261226/20261226-153957-dc1fef.json",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\diag\\20261226\\20261226-153957-dc1fef.json",
+  "size": 6530
+ },
+ {
+  "path": "temp/snapshots/ops-log/ops-2026-12-25.md",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\ops-log\\ops-2026-12-25.md",
+  "size": 2407
+ },
+ {
+  "path": "temp/snapshots/ops-log/ops-2026-12-26.md",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\ops-log\\ops-2026-12-26.md",
+  "size": 15105
+ },
+ {
+  "path": "temp/snapshots/ops-log/ops-2026-12-27.md",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\ops-log\\ops-2026-12-27.md",
+  "size": 7166
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-180200.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-180200.zip",
+  "size": 374556
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-180209.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-180209.zip",
+  "size": 374556
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-203-r4.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-203-r4.zip",
+  "size": 1227110
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-203-r5.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-203-r5.zip",
+  "size": 1236441
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-204-1224180639.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-204-1224180639.zip",
+  "size": 1630651
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-205-1225215700.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-205-1225215700.zip",
+  "size": 1633807
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-205-1225222429.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-205-1225222429.zip",
+  "size": 1633833
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-1226130142.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-1226130142.zip",
+  "size": 22632
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-1226130314.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-1226130314.zip",
+  "size": 1249659
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-1226213607.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-1226213607.zip",
+  "size": 26033
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-r2.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-r2.zip",
+  "size": 743905
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-r3.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-r3.zip",
+  "size": 1625200
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-r5.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-r5.zip",
+  "size": 1252926
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-206-r6.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-206-r6.zip",
+  "size": 1253026
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-207-r1.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-207-r1.zip",
+  "size": 1286513
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-207-r2.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-207-r2.zip",
+  "size": 1684176
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-208-1226220142.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-208-1226220142.zip",
+  "size": 25907
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-208-1226220203.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-208-1226220203.zip",
+  "size": 402042
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-208-r1.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-208-r1.zip",
+  "size": 1302221
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-209-1226222629.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-209-1226222629.zip",
+  "size": 1714630
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-209r2-1226223402.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-209r2-1226223402.zip",
+  "size": 1714501
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-210-1227075521.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-210-1227075521.zip",
+  "size": 80102
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-210-1227075545.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-210-1227075545.zip",
+  "size": 404078
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-210-1227075602.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-210-1227075602.zip",
+  "size": 1301853
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build-211-1227085454.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build-211-1227085454.zip",
+  "size": 1303199
+ },
+ {
+  "path": "temp/snapshots/build-dirs/build.zip",
+  "abs": "C:\\Users\\Chris\\Projects\\car-lx-music\\temp\\snapshots\\build-dirs\\build.zip",
+  "size": 1209043
+ }
+]

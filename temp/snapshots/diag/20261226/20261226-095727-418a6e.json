@@ -1,0 +1,64 @@
+{
+  "id": "20261226-095727-418a6e",
+  "receivedAt": "2026-12-26T09:57:27.662Z",
+  "version": "2.0.6",
+  "ua": "Mozilla/5.0 (Linux; Android 10; DiLink3.0 For BYD AUTO Build/QKQ1.210910.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/74.0.3729.186 Safari/537.36 CarLXMusic/2.0.5",
+  "loadStat": {
+    "total": 47,
+    "loaded": 38,
+    "registeredScripts": 36,
+    "sources": 187,
+    "failed": [
+      {
+        "name": "lx-music-source V3.0.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'crypto' of undefined"
+      },
+      {
+        "name": "monster.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'buffer' of undefined"
+      },
+      {
+        "name": "公众号音源2.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'crypto' of undefined"
+      },
+      {
+        "name": "墨澜音乐源v2.4.0.js",
+        "error": "ReferenceError",
+        "message": "lx is not defined"
+      },
+      {
+        "name": "小熊猫v1.1.1.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'buffer' of undefined"
+      },
+      {
+        "name": "废材公社 内部源.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'buffer' of undefined"
+      },
+      {
+        "name": "無名v0.0.3.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'buffer' of undefined"
+      },
+      {
+        "name": "聚合API接口(decrypt).js",
+        "error": "TypeError",
+        "message": "Cannot read property 'name' of undefined"
+      },
+      {
+        "name": "聚合API接口2.0.js",
+        "error": "TypeError",
+        "message": "Cannot read property 'name' of undefined"
+      }
+    ],
+    "empty": [
+      "统一音乐源.js",
+      "聚合API接口 (CF) v3.js"
+    ]
+  },
+  "report": "===== CarLXMusic 诊断报告 =====\n时间: Sat Dec 26 2026 17:57:25 GMT+0800 (中国标准时间)\n版本: v2.0.6 (UA=CarLXMusic/2.0.6)\n运行环境: APK 原生壳\n原生桥: 有 [diagInfo, getLocation, getProxy, httpRequest, openUrl, probe, saveFile, setProxy, webdavRequest]\nUA(实际): Mozilla/5.0 (Linux; Android 10; DiLink3.0 For BYD AUTO Build/QKQ1.210910.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/74.0.3729.186 Safari/537.36 CarLXMusic/2.0.5\n在线: 是 / 屏幕: 1280x660 @1.5\n页面: file:///android_asset/index.html\n系统: {\"model\":\"DiLink3.0 For BYD AUTO\",\"brand\":\"BYD-AUTO\",\"android\":\"10\",\"sdk\":29,\"app\":\"2.0.5\",\"proxyOn\":false,\"proxy\":\":7890\",\"time\":\"2026-12-26 17:57:25\",\"tz\":\"Asia\\/Shanghai\"}\n语法: 内核: Chrome/74 (WebView) / 可选链?.:不支持(SyntaxError), 空值合并??:不支持(SyntaxError), async/await:支持, Object.assign:支持\n\n===== 音源加载统计 =====\n脚本总数: 47 / 执行成功: 38 / 注册成功: 36 / 可用来源: 187\n加载失败 9 个（多半是老内核不支持新语法）:\n  - lx-music-source V3.0.js [TypeError] Cannot read property 'crypto' of undefined\n  - monster.js [TypeError] Cannot read property 'buffer' of undefined\n  - 公众号音源2.js [TypeError] Cannot read property 'crypto' of undefined\n  - 墨澜音乐源v2.4.0.js [ReferenceError] lx is not defined\n  - 小熊猫v1.1.1.js [TypeError] Cannot read property 'buffer' of undefined\n  - 废材公社 内部源.js [TypeError] Cannot read property 'buffer' of undefined\n  - 無名v0.0.3.js [TypeError] Cannot read property 'buffer' of undefined\n  - 聚合API接口(decrypt).js [TypeError] Cannot read property 'name' of undefined\n  - 聚合API接口2.0.js [TypeError] Cannot read property 'name' of undefined\n执行成功但未注册任何来源 2 个:\n  - 统一音乐源.js\n  - 聚合API接口 (CF) v3.js\n\n===== 调用日志（49 条）=====\n17:51:27.859 [HTTP] 发起 GET https://carlx.chrishub.top/api/health\n17:51:28.216 [SRC] 音源加载：脚本 47 / 执行成功 38 / 注册成功 36 / 可用来源 187\n17:51:28.217 [SRC] 脚本加载失败 9 个：lx-music-source V3.0.js [TypeError] Cannot read property 'crypto' of undefined | monster.js [TypeError] Cannot read property 'buffer' of undefined | 公众号音源2.js [TypeError] Cannot read property 'crypto' of undefined | 墨澜音乐源v2.4.0.js [ReferenceError] lx is not defined | 小熊猫v1.1.1.js [TypeError] Cannot read property 'buffer' of undefined | 废材公社 内部源.js [TypeError] Cannot read property 'buffer' of undefined | 無名v0.0.3.js [TypeError] Cannot read property 'buffer' of undefined | 聚合API接口(decrypt).js [TypeError] Cannot read property 'name' of undefined | 聚合API接口2.0.js [TypeError] Cannot read property 'name' of undefined\n17:51:28.218 [SRC] 执行成功但未注册来源 2 个：统一音乐源.js | 聚合API接口 (CF) v3.js\n17:51:28.228 [BOOT] v2.0.6 启动 / 原生桥 可用 / 在线 是\n17:51:29.531 [HTTP] GET https://carlx.chrishub.top/api/health → HTTP 200 / 1674ms\n17:51:29.730 [HTTP] 发起 GET https://carlx.chrishub.top/api/sync\n17:51:30.933 [HTTP] GET https://carlx.chrishub.top/api/sync → HTTP 200 / 1203ms\n17:51:30.950 [HTTP] 发起 PUT https://carlx.chrishub.top/api/sync\n17:51:32.142 [HTTP] PUT https://carlx.chrishub.top/api/sync → HTTP 200 / 1192ms\n17:51:33.242 [HTTP] 发起 GET https://carlx.chrishub.top/app-update.json?t=1798278693242\n17:51:35.887 [SRC] 测速：已测 7 个 · 可用 1 个 · 最快 1573ms · 未改动音源开关\n17:51:37.615 [HTTP] GET https://carlx.chrishub.top/app-update.json?t=1798278693242 → HTTP 200 / 4373ms\n17:51:58.775 [SRC] 搜索命中：汽水音乐 +25\n17:51:59.250 [SRC] 搜索命中：酷我音乐 +2\n17:52:05.185 [SRC] 搜索命中：酷我音乐 +2\n17:52:05.510 [HTTP] 发起 GET https://lrclib.net/api/get?artist_name=%E5%AD%A4%E7%8B%AC0321&track_name=%E5%8F%91%E5%A6%82%E9%9B%AA%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=112\n17:52:07.573 [HTTP] GET https://lrclib.net/api/get?artist_name=%E5%AD%A4%E7%8B%AC0321&track_name=%E5%8F%91%E5%A6%82%E9%9B%AA%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=112 → HTTP 404 / 2063ms / err=HTTP 404\n17:52:08.239 [SRC] 搜索命中：ChrisHub 自建源 +21\n17:52:08.278 [SRC] 搜索完成：周杰伦 共 50 条，刷新 3 次\n17:52:16.590 [HTTP] 发起 GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172\n17:52:17.857 [HTTP] GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172 → HTTP 404 / 1267ms / err=HTTP 404\n17:53:09.194 [DIAG] 开始网络自检\n17:53:09.481 [PROBE] www.baidu.com → 111.45.11.5 / DNS 74ms / TCP 54ms / TLS 137ms (TLSv1.2)  [270ms]\n17:53:10.846 [PROBE] carlx.chrishub.top → 104.21.15.115 / DNS 3ms / TCP 205ms / TLS 1138ms (TLSv1.3)  [1353ms]\n17:53:10.887 [HTTP] 发起 GET https://www.baidu.com\n17:53:11.237 [HTTP] GET https://www.baidu.com → HTTP 200 / 350ms\n17:53:11.249 [HTTP] 发起 GET https://carlx.chrishub.top/api/health\n17:53:12.593 [HTTP] GET https://carlx.chrishub.top/api/health → HTTP 200 / 1344ms\n17:53:12.628 [HTTP] 发起 GET https://carlx.chrishub.top/app-update.json\n17:53:15.993 [HTTP] GET https://carlx.chrishub.top/app-update.json → HTTP 200 / 3365ms\n17:53:16.009 [HTTP] 发起 GET https://carlx.chrishub.top/CarLXMusic-android.apk\n17:53:19.816 [HTTP] GET https://carlx.chrishub.top/CarLXMusic-android.apk → HTTP 200 / 3807ms\n17:53:22.028 [SRC] 搜索实测 ChrisHub 自建源 → 25 条 (2199ms)\n17:53:22.989 [SRC] 搜索实测 汽水VIP → 失败 请求错误: HTTP 404 (931ms)\n17:53:23.953 [SRC] 搜索实测 咪咕音乐 → 失败 没找到 (951ms)\n17:53:24.802 [SRC] 搜索实测 酷我音乐 → 2 条 (821ms)\n17:53:25.741 [SRC] 搜索实测 咪咕音乐 → 失败 未找到相关歌曲 (924ms)\n17:53:25.880 [SRC] 搜索实测 网易云音乐 → 失败 UnknownHostException: Unable to resolve host \"api.qs.la\": No address associated with hostname (107ms)\n17:53:25.911 [DIAG] 自检完成，异常项 无 / 可用来源 187 / 实测成功 2\n17:53:25.957 [HTTP] 发起 POST https://carlx.chrishub.top/api/diag\n17:53:27.393 [HTTP] POST https://carlx.chrishub.top/api/diag → HTTP 200 / 1436ms\n17:53:27.427 [DIAG] 诊断报告已上报，编号 20261226-095327-fea85c\n17:53:42.932 [HTTP] 发起 GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172\n17:53:46.259 [HTTP] GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172 → HTTP 404 / 3327ms / err=HTTP 404\n17:56:38.818 [HTTP] 发起 GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172\n17:56:40.037 [HTTP] GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172 → HTTP 404 / 1219ms / err=HTTP 404\n17:56:43.397 [HTTP] 发起 GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172\n17:56:44.598 [HTTP] GET https://lrclib.net/api/get?artist_name=%E5%93%87%E6%AC%A3&track_name=%E6%99%B4%E5%A4%A9%EF%BC%88%E6%9D%B0%E4%BC%A6%EF%BC%89&duration=172 → HTTP 404 / 1201ms / err=HTTP 404"
+}

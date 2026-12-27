@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0a0d14" />
+  <title>车载音乐</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='88'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- 左侧导航 -->
+    <aside id="sidebar">
+      <div class="brand">
+        <span class="brand-ic">🎵</span>
+        <span class="brand-txt">车载音乐</span>
+      </div>
+      <nav id="nav">
+        <button class="nav-btn active" data-view="search"><span class="nav-ic">🔍</span><span>搜索</span></button>
+        <button class="nav-btn" data-view="playlists"><span class="nav-ic">📋</span><span>我的列表</span></button>
+        <button class="nav-btn" data-view="settings"><span class="nav-ic">⚙️</span><span>设置</span></button>
+      </nav>
+      <div class="sidebar-foot" id="sidebar-status">加载中…</div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main id="main">
+      <header id="topbar">
+        <div id="clock">--:--</div>
+        <div id="view-title">搜索</div>
+        <button id="btn-theme" class="gear-btn" title="切换昼夜主题">🌙</button>
+        <button id="btn-settings" class="gear-btn" title="设置">⚙️</button>
+      </header>
+
+      <section id="content">
+        <!-- 搜索视图 -->
+        <div id="view-search" class="view active">
+          <div class="search-bar">
+            <input id="search-input" type="search" inputmode="search" placeholder="搜索歌曲 / 歌手 / 专辑" autocomplete="off" />
+            <button id="btn-search" class="primary">搜索</button>
+          </div>
+          <div id="search-history" class="hidden">
+            <div class="history-head">
+              <div class="history-title">最近搜索</div>
+              <button id="history-clear" class="ghost">清空</button>
+            </div>
+            <div class="history-chips" id="history-chips"></div>
+          </div>
+          <div id="search-results" class="list"></div>
+          <div id="search-hint" class="hint">输入关键词，点搜索。已聚合 QQ / 网易 / 酷狗 / 酷我 / 咪咕 等平台。</div>
+        </div>
+
+        <!-- 我的列表视图 -->
+        <div id="view-playlists" class="view">
+          <div class="view-head">
+            <div class="view-head-title">我的列表</div>
+            <button id="btn-new-list" class="primary">＋ 新建列表</button>
+          </div>
+          <div id="playlists-container"></div>
+        </div>
+
+        <!-- 设置视图 -->
+        <div id="view-settings" class="view">
+          <div class="settings-scroll">
+            <div class="settings-group">
+              <div class="settings-title">外观</div>
+              <div class="settings-row">
+                <label>主题</label>
+                <div class="seg" id="theme-seg">
+                  <button data-t="dark">夜间</button>
+                  <button data-t="light">白天</button>
+                  <button data-t="auto">自动</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <label>位置</label>
+                <select id="city-select" class="city-select"></select>
+              </div>
+              <div class="settings-row">
+                <label>日出日落</label>
+                <span id="sun-info" class="sun-info"></span>
+              </div>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-title">播放</div>
+              <div class="settings-row">
+                <label>音质</label>
+                <div class="seg" id="quality-seg">
+                  <button data-q="128k">标准</button>
+                  <button data-q="320k">高品质</button>
+                  <button data-q="flac">无损</button>
+                  <button data-q="flac24bit">Hi-Res</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <label>音量</label>
+                <input id="volume-slider" type="range" min="0" max="100" value="80" />
+              </div>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-title">音源</div>
+              <div class="settings-desc">勾选启用的音源。测速会实测各音源响应延迟，自动启用在线的低延迟音源。</div>
+              <div class="src-speed">
+                <button id="btn-source-speed" class="ghost">立即测速</button>
+                <span class="speed-txt" id="src-speed-status">未测速</span>
+              </div>
+              <div id="source-list"></div>
+              <div class="settings-row">
+                <button id="btn-sources-all" class="ghost">全部启用</button>
+                <button id="btn-sources-none" class="ghost">全部关闭</button>
+              </div>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-title">网络自检</div>
+              <div class="settings-desc">检查联网、音源加载与音源实际搜索是否正常；报告可一键上报云端。</div>
+              <div class="settings-row">
+                <label>网络自检</label>
+                <div class="diag-btns">
+                  <button id="btn-net-diag" class="ghost">开始检测</button>
+                  <button id="btn-diag-upload" class="ghost">上报报告</button>
+                  <button id="btn-diag-copy" class="ghost">复制报告</button>
+                  <button id="btn-diag-save" class="ghost">导出报告</button>
+                </div>
+              </div>
+              <div class="settings-desc" id="diag-upload-status">未上报（检测完成后会自动上报）</div>
+              <div class="settings-desc diag-result" id="net-diag-result">未检测</div>
+              <div class="settings-row"><label>调用日志</label>
+                <span class="settings-desc">实时记录原生桥与 HTTP 调用（v2.0.1 诊断）</span>
+              </div>
+              <pre class="diag-log" id="diag-log">—</pre>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-title">播放</div>
+              <div class="settings-desc">音频路由决定车机从哪儿取音频流。车机连不上音乐站 CDN（提示「音频网络错误」）时，切到「自有服务反代」即可。</div>
+              <div class="settings-row">
+                <label>音频路由</label>
+                <select id="sel-audio-route" class="settings-select">
+                  <option value="auto">自动（推荐）</option>
+                  <option value="direct">直连音乐站 CDN</option>
+                  <option value="proxy">自有服务反代</option>
+                </select>
+              </div>
+              <div class="settings-desc" id="audio-route-desc">自动：自建源走反代，其他音源走直链，一路失败自动换另一路。</div>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-title">关于 / 更新</div>
+              <div class="settings-row">
+                <label>当前版本</label>
+                <span id="app-version" class="settings-value">v2.0.11</span>
+              </div>
+              <div class="settings-row">
+                <label>上次检查</label>
+                <span id="update-checked-at" class="settings-value">从未检查</span>
+              </div>
+              <div class="settings-row">
+                <label for="btn-check-update">检查更新</label>
+                <button id="btn-check-update" class="ghost">检查更新</button>
+              </div>
+              <div class="settings-desc" id="update-result">点「检查更新」获取最新版本</div>
+              <div class="settings-desc" id="update-detail"></div>
+              <button id="btn-do-update" class="primary update-btn hidden">下载并安装</button>
+              <div class="settings-desc" id="update-progress"></div>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-title">数据</div>
+              <div class="settings-row">
+                <button id="btn-clear-data" class="danger">清空本地数据</button>
+              </div>
+              <div class="settings-row">
+                <label>隐私说明</label>
+                <a class="settings-value" href="privacy.html" target="_blank" rel="noopener">查看</a>
+              </div>
+              <div class="settings-desc" id="about-txt">车规级洛雪音乐 · 大屏触控版 v2.0.5</div>
+
+              <!-- 专属铭牌（v2.0.4 恢复）：2.0.0 时期的定制标识，2.0.3 简化设置页时被一并删掉了 -->
+              <div class="nameplate" id="nameplate">
+                <div class="nameplate-stars">✦ ◆ ✦</div>
+                <div class="nameplate-title">李杰秋专属</div>
+                <div class="nameplate-sub">纯 DIY 定制 · 独一无二 · 仅此一台</div>
+                <div class="nameplate-no">NO. LSJQ-2026-1215 · HANDCRAFTED EDITION</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部播放条 -->
+    <footer id="nowbar">
+      <button id="np-art" class="np-art-btn"><img id="np-img" alt="" /></button>
+      <div id="np-info">
+        <div id="np-title">未在播放</div>
+        <div id="np-artist">点击左侧搜索歌曲</div>
+      </div>
+      <div id="np-controls">
+        <button id="btn-prev" title="上一首">⏮</button>
+        <button id="btn-play" title="播放/暂停">▶</button>
+        <button id="btn-next" title="下一首">⏭</button>
+      </div>
+      <div id="np-progress-wrap">
+        <div id="np-time"><span id="np-cur">00:00</span><span id="np-dur">00:00</span></div>
+        <div id="np-progress"><div id="np-progress-fill"></div><div id="np-progress-knob"></div></div>
+      </div>
+      <button id="btn-lyrics" title="歌词">词</button>
+    </footer>
+  </div>
+
+  <!-- 全屏播放视图（网易云风格：左侧唱片 + 右侧歌词/进度/控制） -->
+  <div id="nowplaying" class="hidden">
+    <div id="np-bg">
+      <img id="np-bg-img" alt="" />
+      <div id="np-bg-mask"></div>
+    </div>
+    <button id="np-close" class="np-close">‹</button>
+    <div class="np-page">
+      <div class="np-left">
+        <div id="np-vinyl">
+          <div id="np-vinyl-disc">
+            <img id="np-art-big" alt="" />
+          </div>
+          <div id="np-vinyl-hole"></div>
+        </div>
+      </div>
+      <div class="np-right">
+        <div class="np-head">
+          <div id="np-big-title">未在播放</div>
+          <div id="np-big-artist">搜索歌曲开始播放</div>
+        </div>
+        <div id="np-lyrics">
+          <div class="lyrics-inner" id="lyrics-inner"></div>
+        </div>
+        <div class="np-progress-wrap">
+          <div class="np-time"><span id="np-cur-big">00:00</span><span id="np-dur-big">00:00</span></div>
+          <div id="npb-progress" class="np-progress">
+            <div id="npb-progress-fill" class="np-progress-fill"></div>
+            <div id="npb-progress-knob" class="np-progress-knob"></div>
+          </div>
+        </div>
+        <div id="np-big-controls">
+          <button id="npb-prev" title="上一首">⏮</button>
+          <button id="npb-play" title="播放/暂停">▶</button>
+          <button id="npb-next" title="下一首">⏭</button>
+          <button id="npb-mode" title="播放模式：列表循环">🔁</button>
+          <button id="npb-fav" title="收藏">♡</button>
+          <button id="npb-add" title="加入列表">＋</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 歌单选择弹层 -->
+  <div id="modal" class="hidden">
+    <div class="modal-mask"></div>
+    <div class="modal-card">
+      <div class="modal-title" id="modal-title">添加到列表</div>
+      <div id="modal-body"></div>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="ghost">取消</button>
+        <button id="modal-confirm" class="primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <audio id="audio" preload="auto"></audio>
+
+  <!-- v2.0.7：洛雪脚本运行时工具库（md5/aes/rsa/buffer），必须在 lx-runtime 之前 -->
+  <script src="lx-utils.js"></script>
+  <script src="lx-runtime.js"></script>
+  <!-- APK 构建时生成（内嵌音源）；Web 环境下不存在则自动走服务器加载 -->
+  <script src="sources-bundle.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

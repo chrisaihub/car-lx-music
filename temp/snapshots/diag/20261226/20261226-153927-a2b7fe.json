@@ -1,0 +1,36 @@
+{
+  "id": "20261226-153927-a2b7fe",
+  "receivedAt": "2026-12-26T15:39:27.775Z",
+  "version": "2.0.9",
+  "ua": "Mozilla/5.0 (Linux; Android 15; V2366GA Build/V417IR; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/110.0.5481.154 Safari/537.36 CarLXMusic/2.0.9",
+  "loadStat": {
+    "total": 47,
+    "loaded": 0,
+    "registeredScripts": 0,
+    "sources": 0,
+    "failed": [],
+    "empty": [
+      "ChrisHub自建源.js",
+      "HYWmusic_公益版-lx_v1.3.0（QQ音乐修复中）.js",
+      "HYWmusic_公益版-lx_v1.3.2.js",
+      "HYWmusic_公益版V1.2.0.js",
+      "HelloWorld音源(中秋快乐).js",
+      "Huibq v1.2.0.js",
+      "gdstudio音乐源 v1.0.1（仅支持网易）.js",
+      "huibq.js",
+      "lx-music-source V3.0.js",
+      "monster.js",
+      "nya.js",
+      "stellarwave-v0.0.14.js",
+      "stellarwave-v4.0.2.js",
+      "xinghai-music-sourcev2.3.20.js",
+      "zhizun.js",
+      "全豆要-聚合音源-V4.1（酷狗挂了）.js",
+      "公众号音源2.js",
+      "回避聚合V0.0.1.js",
+      "墨澜音乐源v2.4.0.js",
+      "安妮独家音源 v5.js"
+    ]
+  },
+  "report": "===== CarLXMusic 诊断报告 =====\n时间: Sat Dec 26 2026 23:39:26 GMT+0800 (中國標準時間)\n版本: v2.0.9 (UA=CarLXMusic/2.0.9)\n运行环境: APK 原生壳\n原生桥: 有 [diagInfo, downloadApk, getLocation, getProxy, httpRequest, openUrl, probe, saveFile, setProxy, webdavRequest]\nUA(实际): Mozilla/5.0 (Linux; Android 15; V2366GA Build/V417IR; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/110.0.5481.154 Safari/537.36 CarLXMusic/2.0.9\n在线: 是 / 屏幕: 1138x640 @2.25\n页面: file:///android_asset/index.html\n系统: {\"model\":\"V2366GA\",\"brand\":\"vivo\",\"android\":\"15\",\"sdk\":35,\"app\":\"2.0.9\",\"proxyOn\":false,\"proxy\":\":7890\",\"time\":\"2026-12-26 23:39:26\",\"tz\":\"Asia\\/Shanghai\"}\n语法: 内核: Chrome/110 (WebView) / 可选链?.:支持, 空值合并??:支持, async/await:支持, Object.assign:支持\n\n===== 音源加载统计 =====\n脚本总数: 47 / 执行成功: 0 / 注册成功: 0 / 可用来源: 0\n启用状态: 脚本 47/47 · 来源 0/0\n加载失败: 无\n执行成功但未注册任何来源 20 个:\n  - ChrisHub自建源.js\n  - HYWmusic_公益版-lx_v1.3.0（QQ音乐修复中）.js\n  - HYWmusic_公益版-lx_v1.3.2.js\n  - HYWmusic_公益版V1.2.0.js\n  - HelloWorld音源(中秋快乐).js\n  - Huibq v1.2.0.js\n  - gdstudio音乐源 v1.0.1（仅支持网易）.js\n  - huibq.js\n  - lx-music-source V3.0.js\n  - monster.js\n  - nya.js\n  - stellarwave-v0.0.14.js\n  - stellarwave-v4.0.2.js\n  - xinghai-music-sourcev2.3.20.js\n  - zhizun.js\n  - 全豆要-聚合音源-V4.1（酷狗挂了）.js\n  - 公众号音源2.js\n  - 回避聚合V0.0.1.js\n  - 墨澜音乐源v2.4.0.js\n  - 安妮独家音源 v5.js\n\n===== 调用日志（31 条）=====\n23:38:53.944 [HTTP] 发起 GET https://carlx.chrishub.top/api/health\n23:38:53.963 [SRC] 音源加载：脚本 47 / 执行成功 0 / 注册成功 0 / 可用来源 0\n23:38:53.965 [SRC] 执行成功但未注册来源 20 个：ChrisHub自建源.js | HYWmusic_公益版-lx_v1.3.0（QQ音乐修复中）.js | HYWmusic_公益版-lx_v1.3.2.js | HYWmusic_公益版V1.2.0.js | HelloWorld音源(中秋快乐).js | Huibq v1.2.0.js | gdstudio音乐源 v1.0.1（仅支持网易）.js | huibq.js | lx-music-source V3.0.js | monster.js | nya.js | stellarwave-v0.0.14.js | stellarwave-v4.0.2.js | xinghai-music-sourcev2.3.20.js | zhizun.js | 全豆要-聚合音源-V4.1（酷狗挂了）.js | 公众号音源2.js | 回避聚合V0.0.1.js | 墨澜音乐源v2.4.0.js | 安妮独家音源 v5.js\n23:38:53.965 [SRC] 启用状态 47/47 个脚本 · 0/0 个来源\n23:38:53.983 [BOOT] v2.0.9 启动 / 原生桥 可用 / 在线 是\n23:38:55.485 [HTTP] 发起 GET https://carlx.chrishub.top/api/sync\n23:38:56.050 [HTTP] GET https://carlx.chrishub.top/api/health → HTTP 200 / 2105ms\n23:38:57.258 [HTTP] GET https://carlx.chrishub.top/api/sync → HTTP 200 / 1773ms\n23:38:57.262 [HTTP] 发起 PUT https://carlx.chrishub.top/api/sync\n23:38:58.978 [HTTP] PUT https://carlx.chrishub.top/api/sync → HTTP 200 / 1717ms\n23:38:59.036 [HTTP] 发起 GET https://carlx.chrishub.top/app-update.json?t=1798299539035\n23:39:00.825 [HTTP] GET https://carlx.chrishub.top/app-update.json?t=1798299539035 → HTTP 200 / 1790ms\n23:39:00.831 [UPD] 清单来源 自有服务 远端 v2.0.9(code 209) / 本机 v2.0.9 → 已最新\n23:39:10.672 [DIAG] 开始网络自检\n23:39:10.805 [PROBE] www.baidu.com → 157.148.69.151 / DNS 26ms / TCP 21ms / TLS 45ms (TLSv1.2)  [106ms]\n23:39:11.228 [PROBE] carlx.chrishub.top → 172.67.205.244 / DNS 1ms / TCP 188ms / TLS 224ms (TLSv1.3)  [416ms]\n23:39:11.229 [HTTP] 发起 GET https://www.baidu.com\n23:39:11.364 [HTTP] GET https://www.baidu.com → HTTP 200 / 135ms\n23:39:11.367 [HTTP] 发起 GET https://carlx.chrishub.top/api/health\n23:39:13.664 [HTTP] GET https://carlx.chrishub.top/api/health → HTTP 200 / 2297ms\n23:39:13.667 [HTTP] 发起 GET https://carlx.chrishub.top/app-update.json\n23:39:16.656 [HTTP] GET https://carlx.chrishub.top/app-update.json → HTTP 200 / 2990ms\n23:39:16.662 [HTTP] 发起 GET https://carlx.chrishub.top/CarLXMusic-android.apk\n23:39:20.905 [HTTP] GET https://carlx.chrishub.top/CarLXMusic-android.apk → HTTP 200 / 4243ms\n23:39:20.909 [HTTP] 发起 GET https://carlx.chrishub.top/api/lx/probe?id=228908&platform=kuwo&name=%E6%99%B4%E5%A4%A9&singer=%E5%91%A8%E6%9D%B0%E4%BC%A6\n23:39:23.705 [HTTP] GET https://carlx.chrishub.top/api/lx/probe?id=228908&platform=kuwo&name=%E6%99%B4%E5%A4%A9&singer=%E5%91%A8%E6%9D%B0%E4%BC%A6 → HTTP 200 / 2797ms\n23:39:23.707 [AUDIO] 服务端取直链：失败 [resolve] 酷我直链已降级，网易云未找到同一首歌\n23:39:23.709 [HTTP] 发起 GET https://carlx.chrishub.top/api/lx/audio?id=228908&platform=kuwo&name=%E6%99%B4%E5%A4%A9&singer=%E5%91%A8%E6%9D%B0%E4%BC%A6\n23:39:26.324 [HTTP] GET https://carlx.chrishub.top/api/lx/audio?id=228908&platform=kuwo&name=%E6%99%B4%E5%A4%A9&singer=%E5%91%A8%E6%9D%B0%E4%BC%A6 → HTTP 502 / 2615ms / err=HTTP 502\n23:39:26.326 [AUDIO] 车机取反代音频：失败 HTTP 502 text/html; charset=UTF-8 (2617ms) HTTP 502\n23:39:26.328 [DIAG] 自检完成，异常项 无 / 可用来源 0 / 实测成功 0"
+}

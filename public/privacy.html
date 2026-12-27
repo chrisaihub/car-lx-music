@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>隐私说明 · 车载音乐</title>
+<meta name="description" content="车载音乐网页版的隐私说明：本站为个人自用非商业项目，不设账号系统，不采集任何账号、密码或访问令牌。" />
+<meta name="robots" content="index, follow" />
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #171a21;
+    --line: #262b35;
+    --fg: #e6e9ef;
+    --dim: #9aa4b2;
+    --accent: #4f8cff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 20px 64px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: .5px; }
+  .sub { color: var(--dim); font-size: 13px; margin-bottom: 28px; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 14px;
+  }
+  h2 { font-size: 16px; margin: 0 0 10px; color: var(--fg); }
+  p { margin: 0 0 10px; }
+  p:last-child, ul:last-child { margin-bottom: 0; }
+  ul { margin: 0 0 10px; padding-left: 20px; }
+  li { margin-bottom: 6px; }
+  .dim { color: var(--dim); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .back { display: inline-block; margin-top: 22px; font-size: 14px; }
+  .ok { color: #3ecf8e; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>隐私说明</h1>
+  <div class="sub">车载音乐（carmusic.chrishub.top）· 最后更新：2026-12-18</div>
+
+  <section>
+    <h2>这是什么网站</h2>
+    <p>本站是一个<span class="ok">个人自用的开源音乐播放器网页</span>，仅由站主本人用于在车上收听自己手机里的音乐，<strong>非商业、非盈利，不面向公众提供任何注册、登录、付费或交易服务</strong>。</p>
+    <p>页面源码公开可查：<a href="https://github.com/chrisaihub/car-lx-music" target="_blank" rel="noopener">github.com/chrisaihub/car-lx-music</a></p>
+  </section>
+
+  <section>
+    <h2>我们不采集什么</h2>
+    <ul>
+      <li>本站<strong>没有账号系统</strong>，不需要也不会要求你注册、登录。</li>
+      <li>本站<strong>不收集任何用户名、密码、短信验证码</strong>。</li>
+      <li>本站<strong>不收集任何第三方平台的访问令牌、应用密码、Cookie 或密钥</strong>。</li>
+      <li>本网页版<strong>不提供任何云同步、账号绑定或凭据填写功能</strong>，页面上不存在这类输入框。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>数据存在哪里</h2>
+    <ul>
+      <li>播放列表、音量、主题、播放进度等个人设置，全部保存在<strong>你自己浏览器的本地存储（localStorage）</strong>中，不会上传到本站服务器。</li>
+      <li>清除浏览器数据或点「清空本地数据」即可彻底删除，本站无法、也无从读取。</li>
+      <li>本站不使用广告、不使用第三方统计脚本、不做用户画像。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>网络请求说明</h2>
+    <p>播放音乐时，你的浏览器会直接向公开的音乐源接口请求音频与歌词数据。这类请求只包含曲目检索关键词，不包含任何与你身份相关的信息。</p>
+    <p>本站通过 Cloudflare 提供 CDN 与安全防护，Cloudflare 会按其自身政策处理必要的访问日志与安全校验（如防止攻击的 Cookie 校验），本站主不额外留存访问者 IP 或个人记录。</p>
+  </section>
+
+  <section>
+    <h2>内容来源与版权</h2>
+    <p>本站不存储、不制作任何音视频文件，播放内容来自公开可访问的第三方音源接口。若相关权利人认为存在不当引用，可通过下方方式联系，本站将立即停止相关引用。</p>
+  </section>
+
+  <section>
+    <h2>关于安全软件提示</h2>
+    <p>本站曾被安全引擎误判为「诱导填写信息」的页面。原因是一段已下线的个人同步功能在页面上放置了第三方令牌输入框。该功能已于 2026-12-18 从网页版<strong>彻底移除</strong>，并已提交申诉复核。</p>
+    <p class="dim">如你在访问时仍看到拦截提示，属于安全厂商缓存未刷新的误报，可向 Google Safe Browsing 报告误判；本站不存在也从未存在钓鱼、诈骗或收集凭据的行为。</p>
+  </section>
+
+  <section>
+    <h2>联系方式</h2>
+    <p>站主 GitHub：<a href="https://github.com/chrisaihub" target="_blank" rel="noopener">github.com/chrisaihub</a>（通过 Issues 联系最快）</p>
+  </section>
+
+  <a class="back" href="/">← 返回播放器</a>
+</div>
+</body>
+</html>
