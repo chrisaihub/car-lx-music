@@ -22,7 +22,28 @@ try { esbuild = require('esbuild'); } catch (e) { /* 未安装则不做降级 */
 
 const TARGET = process.env.CARLX_SOURCES_TARGET || 'es2019';
 
-const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort();
+// v2.0.13：混淆脚本（jsjiami.com / obfuscator.io）在 LX 沙箱（new Function）里执行会触发
+// 反篡改自校验或字符串移位自解密，陷入死循环，永久阻塞主线程（网页/headless/车机全平台卡死）。
+// 构建期直接排除，避免打包进 APK 内嵌 bundle。
+const JSJIAMI_EXCLUDE = [
+  'aya音源v1.0.2（QQ无下载）.js',
+  'aya音源v1.0.2（QQ无法下载）.js',
+  '聚合API接口2.0.js',
+  // obfuscator.io 自解密死循环（实测 3.5s 内无法完成初始化）
+  'fish-music1.9.0.js',
+  'lx-玉宁熙1.2.5.js',
+  'xinghai-music-sourcev2.3.20.js',
+  '星海音乐源 v3.2.22.js',
+  '星海音乐源 v3.2.23.js',
+  // 防篡改自毁脚本：校验 name+description 的 md5 != 1494383538 就 while(true) 死循环
+  'lx-music-source V3.0.js',
+  '公众号音源2.js',
+];
+
+const files = fs.readdirSync(dir)
+  .filter((f) => f.endsWith('.js'))
+  .filter((f) => !JSJIAMI_EXCLUDE.includes(f))
+  .sort();
 const transformFailed = [];
 let downgraded = 0;
 

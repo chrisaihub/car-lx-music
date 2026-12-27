@@ -397,6 +397,49 @@
     const id = scripts.length;
     scripts.push({ id: id, name: name, code: code, registered: false });
     loadStat.total++;
+
+    // v2.0.13 根因修复（关键）：部分混淆音源脚本在 `new Function` 沙箱里执行时会触发
+    // 其「反篡改自校验」或「字符串移位自解密」逻辑，陷入死循环，永久阻塞主线程 ——
+    // 网页、headless 测试、真实车机（Chrome74）全平台一致卡死，表现为「页面白屏 /
+    // 界面无响应 / 侧栏状态一直停在加载中」。这些脚本多为从 my-lx-music 合并进来的
+    // 半死聚合源，无法在 LX 沙箱内正常工作，加载时直接拒绝执行并落诊断。
+    //
+    // 两类特征（可静态识别）：
+    //  ① jsjiami.com 混淆：文件头 `var _xxx = 'jsjiami.com.vN'` + `while (!![]` 自校验循环
+    //  ② obfuscator.io 混淆：`_0x` 十六进制变量名 + `(function(_0x...){...})(...)` 自解密 IIFE，
+    //     被 esbuild 降级（?. / ?? 改写）后移位计算错乱 → 死循环
+    //
+    // 显式黑名单兜底（即便特征正则漏判也绝不执行，避免主线程被卡死）：
+    const HANG_SCRIPT_NAMES = [
+      'fish-music1.9.0.js',
+      'lx-玉宁熙1.2.5.js',
+      'xinghai-music-sourcev2.3.20.js',
+      '星海音乐源 v3.2.22.js',
+      '星海音乐源 v3.2.23.js',
+      // 防篡改自毁脚本：校验 name+description 的 md5 != 1494383538 就 while(true) 死循环 + 内存爆炸
+      'lx-music-source V3.0.js',
+      '公众号音源2.js',
+    ];
+    const nameKey = String(name || '');
+    const isHangByName = HANG_SCRIPT_NAMES.some((n) => nameKey.indexOf(n) >= 0);
+    const isJsJiami = typeof code === 'string'
+      && /jsjiami\.(?:com\.)?v\d/i.test(code)
+      && /while\s*\(\s*!!\[\]\s*&&/.test(code);
+    // obfuscator.io 自解密死循环：`_0x` 变量名 + while(!![]) 自解密循环
+    const isObfuscatorHang = typeof code === 'string'
+      && /function\s*\(\s*_0x[0-9a-fA-F]+\s*,\s*_0x[0-9a-fA-F]+\s*\)/.test(code.slice(0, 2048))
+      && /while\s*\(\s*!!\[\]\s*&&/.test(code);
+    // 防篡改自毁：校验 name+description 的 md5 不符就 while(true) 死循环 + 内存爆炸
+    const isSelfDestruct = typeof code === 'string'
+      && /while\s*\(\s*true\s*\)/.test(code)
+      && /rawScript\s*\.\s*repeat/.test(code);
+    if (isHangByName || isJsJiami || isObfuscatorHang || isSelfDestruct) {
+      const kind = isJsJiami ? 'jsjiami' : (isObfuscatorHang ? 'obfuscator.io'
+        : (isSelfDestruct ? '防篡改自毁' : '已知'));
+      loadStat.failed.push({ name: name, error: 'HangRiskObfuscated', message: kind + ' 脚本在沙箱内会死循环，已跳过加载' });
+      console.error('[lx] 跳过会阻塞主线程的脚本（' + kind + '）:', name);
+      return id;
+    }
     const realGlobal = (typeof window !== 'undefined') ? window : globalThis;
     const scriptInfo = parseScriptInfo(code);
     const scriptLx = makeScriptApi(id, name, scriptInfo);

@@ -16,8 +16,8 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.12';
-const APP_UA = 'CarLXMusic/2.0.12';
+const APP_VERSION = '2.0.13';
+const APP_UA = 'CarLXMusic/2.0.13';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
 // v2.0.12 安全修复：令牌不再硬编码进公开仓库（此前自 v2.0.5 起明文暴露）。

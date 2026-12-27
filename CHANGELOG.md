@@ -13,6 +13,21 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-27] v2.0.13：修「加载音源卡死主线程」致命 bug + Playwright e2e 回归测试
+
+**根因**：v2.0.12 合并进来的部分混淆音源脚本，在 `lx-runtime.js` 的 `new Function` 沙箱里执行时会**死循环、永久阻塞主线程**——网页、车机 WebView(Chrome74)、headless 测试全平台一致卡死，表现为「页面白屏 / 点击无响应 / 侧栏一直停在「加载音源中」」。逐个脚本超时实测（`new Function` 3.5s 未完成即判定死循环）定位到两类元凶：
+
+- **jsjiami.com 混淆**（3 个）：`aya音源v1.0.2（QQ无下载/无法下载）.js`、`聚合API接口2.0.js` —— `while(!![])` 反篡改自校验死循环；
+- **obfuscator.io 混淆**（5 个）：`fish-music1.9.0.js`、`lx-玉宁熙1.2.5.js`、`xinghai-music-sourcev2.3.20.js`、`星海音乐源 v3.2.22/23.js` —— `_0x` 字符串移位自解密，被 esbuild 降级改写后移位错乱死循环；
+- **md5 防篡改自毁**（2 个）：`lx-music-source V3.0.js`、`公众号音源2.js` —— `rHash(md5(name+description)) != 1494383538` 即 `while(true){ i.push(rawScript.repeat(10000)) }` 死循环+内存爆炸。
+
+**修复（三层防护）**：
+1. `public/lx-runtime.js` 的 `loadScript` 在 `new Function` 执行前加静态特征检测 + 显式黑名单，命中即跳过执行并记入诊断（不阻塞主线程）；
+2. `gen-sources-bundle.js` 构建期排除这 10 个脚本（56 → 46 个脚本，201 个可用来源）；
+3. 重新生成 `sources-bundle.js`，`index.html` 资源 `?v=` 推进到 `20201215` 强制刷新旧缓存。
+
+**新增 `npm run test`（Playwright + 系统 Chrome 真实浏览器 e2e）**：`test/e2e.mjs` 覆盖整条链路 —— ① 加载页面+音源就绪（断言 201 来源）② 搜索「晴天」出结果 ③ 点行内 ▶ 取链（断言 `audio.src` 被赋值为 http 地址）④ 检查更新（断言拉到远端清单，显示「已是最新版本」）。`bash test/run.sh` 自动起服务 → 跑测试 → 收尾。实跑结果：**6 项通过 / 0 失败**。
+
 ## [2026-12-27] v2.0.12：合并 my-lx-music 备份仓（音源 47→56）+ 布局修复 + 自动更新缓存修复 + 移除公开令牌
 
 本版四件事：

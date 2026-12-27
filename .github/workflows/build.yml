@@ -20,8 +20,8 @@ permissions:
 
 # 版本号只在这里改一处：tag / Release 名称 / 说明里的版本号都从这两个变量取
 env:
-  APP_VERSION: '2.0.12'
-  APP_VERSION_CODE: '212'
+  APP_VERSION: '2.0.13'
+  APP_VERSION_CODE: '213'
 
 jobs:
   build:

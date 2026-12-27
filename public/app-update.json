@@ -1,8 +1,8 @@
 {
-  "version": "2.0.12",
-  "versionCode": 212,
+  "version": "2.0.13",
+  "versionCode": 213,
   "apkUrl": "https://carlx.chrishub.top/CarLXMusic-android.apk",
   "size": 0,
   "sha256": "",
-  "changelog": "v2.0.12：合并 my-lx-music 备份仓的 9 个音源（aya/鱼 music/玉宁熙/sixyin/念心/独家v8v9/墨澜），音源总数 47→56；修复底部播放条在窄车机上时间戳 00:0000:00 叠压（歌名区改可收缩+进度条最小宽度保护）；修复「关于」版本文案写死 v2.0.5 不随版本走（改为动态渲染）；静态资源引入 ?v= 版本号 + 三级缓存策略（HTML no-cache / 带版本号资源 30 天 immutable / 其他 5 分钟），彻底解决发新版后车机拿旧文件导致的「无法自动更新」。"
+  "changelog": "v2.0.13：修复车机/网页加载音源时主线程被卡死的致命 bug —— 部分混淆音源脚本（jsjiami.com / obfuscator.io 混淆、以及带 md5 防篡改自毁 while(true) 的脚本）在沙箱内执行会死循环，导致页面白屏/无响应/侧栏一直停在「加载音源中」。现已在 lx-runtime.js 运行时拦截 + 构建打包排除这 10 个问题脚本，音源从 56 精简为 46 个可用脚本（201 个可用来源），页面秒开；新增 Playwright e2e 回归测试（npm run test，覆盖 加载音源→搜索→取链→检查更新 整条链路）。"
 }
