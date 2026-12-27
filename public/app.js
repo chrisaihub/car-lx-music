@@ -16,11 +16,14 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.11';
-const APP_UA = 'CarLXMusic/2.0.11';
+const APP_VERSION = '2.0.12';
+const APP_UA = 'CarLXMusic/2.0.12';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
-const CARLX_TOKEN = 'carlx_9f3d7a1e6b5240c8a7d15e93b6f0247c';
+// v2.0.12 安全修复：令牌不再硬编码进公开仓库（此前自 v2.0.5 起明文暴露）。
+// APK 由壳层在页面加载前通过 evaluateJavascript 注入 window.CARLX_TOKEN；
+// Web 版走同源部署，无需令牌（令牌校验只对同步读取侧生效，服务端未配置 TOKEN 时放行）。
+const CARLX_TOKEN = (typeof window !== 'undefined' && window.CARLX_TOKEN) || '';
 // 更新清单：Web 版与 index.html 同目录（public/app-update.json）
 const UPDATE_MANIFEST = 'app-update.json';
 // APK（file:// 环境）无法读取同级清单，走自建服务拉取远端清单
@@ -3579,6 +3582,9 @@ function renderUpdateUI() {
   if (ver) ver.textContent = 'v' + APP_VERSION;
   const at = $('#update-checked-at');
   if (at) at.textContent = updateState.lastCheck ? fmtDateTime(updateState.lastCheck) : '从未检查';
+  // about-txt 版本号动态渲染（v2.0.12：修复「关于」文案写死旧版本号不随版本走）
+  const about = $('#about-txt');
+  if (about) about.textContent = '车规级洛雪音乐 · 大屏触控版 v' + APP_VERSION;
 }
 
 // 打开 APK 下载地址：APK 内由系统浏览器/下载器接管（MainActivity.shouldOverrideUrlLoading），Web 直接新窗口

@@ -22,3 +22,4 @@ CarLXMusic-android.apk
 android/build-*/
 *.apk.new
 CarLXMusic-android-*.apk
+sources-bundle.js

@@ -27,6 +27,19 @@ find "$BUILD/assets" -name '.DS_Store' -delete
 node "$ROOT/gen-sources-bundle.js" "$BUILD/assets/sources" "$BUILD/assets/sources-bundle.js"
 rm -rf "$BUILD/assets/sources"
 
+# v2.0.12 安全：同步令牌不再硬编码进公开仓库的 app.js，由壳层注入 window.CARLX_TOKEN。
+# 令牌来源（依次尝试）：环境变量 CARLX_TOKEN / android/signing/carlx-token.txt。
+# 两者都缺省时不写该文件 —— APK 可正常使用，仅「多端同步读取侧」需要令牌的功能不可用。
+if [ -n "$CARLX_TOKEN" ]; then
+  printf '%s' "$CARLX_TOKEN" > "$BUILD/assets/carlx-token.txt"
+  echo "    令牌来源：环境变量 CARLX_TOKEN"
+elif [ -f "$ROOT/android/signing/carlx-token.txt" ]; then
+  cp "$ROOT/android/signing/carlx-token.txt" "$BUILD/assets/carlx-token.txt"
+  echo "    令牌来源：android/signing/carlx-token.txt"
+else
+  echo "    ⚠ 未提供 CARLX_TOKEN（同步读取功能将不可用，其余功能不受影响）"
+fi
+
 echo "==> [2/7] 编译 Java（MainActivity）"
 mkdir -p "$BUILD/classes"
 javac -source 8 -target 8 -encoding UTF-8 \

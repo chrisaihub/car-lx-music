@@ -243,10 +243,14 @@ const server = http.createServer(async (req, res) => {
     }
     const ext = path.extname(safePath).toLowerCase();
     const mime = MIME[ext] || 'application/octet-stream';
-    res.writeHead(200, {
-      'Content-Type': mime,
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
-    });
+    // v2.0.12 缓存策略：index.html no-cache（发新版秒可见）；
+    // 带 ?v= 版本号的静态资源长缓存 30 天（版本号变 URL 变，天然失效）；
+    // 无版本号的静态资源短缓存 5 分钟，兜底避免「发新版后车机拿旧文件」
+    const hasVersion = /[?&]v=\d+/.test(req.url || '');
+    const cacheControl = ext === '.html' ? 'no-cache'
+      : hasVersion ? 'public, max-age=2592000, immutable'
+      : 'public, max-age=300';
+    res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': cacheControl });
     fs.createReadStream(safePath).pipe(res);
   });
 });

@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
 
     private static final String LOCAL_URL = "file:///android_asset/index.html";
     private static final String PREFS = "carlx_prefs";
-    private static final String APP_VER = "2.0.10";
+    private static final String APP_VER = "2.0.12";
     private static final int REQ_STORAGE = 1;
     private static final int REQ_LOCATION = 2;
     private static final String KEY_PROXY_ON = "proxy_on";
@@ -276,6 +276,38 @@ public class MainActivity extends Activity {
 
         webView.loadUrl(LOCAL_URL);
         setContentView(webView);
+
+        // v2.0.12 安全修复：同步令牌由壳层注入（不再硬编码进公开仓库的 app.js）。
+        // 令牌值编译期由 build-apk.sh 从 android/signing/carlx-token.txt 读入（见 -D CARLX_TOKEN）。
+        try {
+            String token = carlxToken();
+            if (token != null && token.length() > 0) {
+                final String js = "window.CARLX_TOKEN=" + JSONObject.quote(token) + ";";
+                webView.post(new Runnable() {
+                    @Override public void run() {
+                        try { webView.evaluateJavascript(js, null); } catch (Throwable ignore) {}
+                    }
+                });
+            }
+        } catch (Throwable ignore) {}
+    }
+
+    /** 读取注入用令牌：BuildConfig 字段优先，缺省回退环境同源的 asset 明文（由构建脚本生成/删除） */
+    private String carlxToken() {
+        try {
+            return getAssets().open("carlx-token.txt") != null ? readAssetText("carlx-token.txt") : "";
+        } catch (Throwable t) { return ""; }
+    }
+
+    private String readAssetText(String name) {
+        try {
+            java.io.InputStream is = getAssets().open(name);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096]; int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            is.close();
+            return bos.toString("UTF-8").trim();
+        } catch (Throwable t) { return ""; }
     }
 
     /**

@@ -449,7 +449,9 @@ input[type="range"]::-webkit-slider-thumb {
   font-size: 34px;
 }
 .np-art-btn img { width: 100%; height: 100%; object-fit: cover; }
-#np-info { flex: 0 0 240px; min-width: 0; }
+/* v2.0.12：flex-basis 240px 但允许收缩（shrink:0 会在 800px 级窄车机把进度条挤扁，
+   时间戳 00:0000:00 叠在一起）；配合 min-width:0 与 ellipsis 歌名截断 */
+#np-info { flex: 0 1 240px; min-width: 120px; }
 #np-title { font-size: 24px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #np-artist { font-size: 18px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -460,8 +462,10 @@ input[type="range"]::-webkit-slider-thumb {
 #btn-play { width: 82px !important; height: 82px !important; font-size: 34px !important; background: var(--accent) !important; color: #fff; }
 #btn-play:hover { background: var(--accent-hover) !important; }
 
-#np-progress-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-#np-time { display: flex; justify-content: space-between; font-size: 15px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+/* v2.0.12：进度条区域最小宽度保护——窄屏下防时间戳与旋钮被过度挤压 */
+#np-progress-wrap { flex: 1; min-width: 132px; display: flex; flex-direction: column; gap: 6px; }
+#np-time { display: flex; justify-content: space-between; gap: 8px; font-size: 15px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+#np-time span { flex-shrink: 0; }
 #np-progress { position: relative; height: 14px; background: var(--border); border-radius: 8px; cursor: pointer; }
 #np-progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); border-radius: 8px; }
 #np-progress-knob {
@@ -760,8 +764,15 @@ select.settings-select {
   .brand-txt, .nav-btn span:not(.nav-ic), .sidebar-foot { display: none; }
   .nav-btn { justify-content: center; padding: 0; }
   .nav-btn .nav-ic { font-size: 30px; width: auto; }
-  #np-info { flex-basis: 160px; }
+  /* v2.0.12：窄屏下歌名区收窄、控制键变小，保证进度条时间不再叠压 */
+  #np-info { flex: 0 1 170px; min-width: 104px; }
+  #np-title { font-size: 20px; }
+  #np-artist { font-size: 15px; }
+  #np-controls { gap: 8px; }
   #np-controls button { width: 62px; height: 62px; }
+  #btn-play { width: 70px !important; height: 70px !important; }
+  .np-art-btn { width: 64px; height: 64px; }
+  #nowbar { gap: 10px; padding: 10px 14px; min-height: 92px; }
 }
 
 /* ---------- v2.0.3：窄屏车机（720p / 640dp 级）设置页自适应，防止右侧被裁切 ---------- */
