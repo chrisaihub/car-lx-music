@@ -1,8 +1,8 @@
 {
-  "version": "2.0.10",
-  "versionCode": 210,
+  "version": "2.0.11",
+  "versionCode": 211,
   "apkUrl": "https://carlx.chrishub.top/CarLXMusic-android.apk",
   "size": 0,
   "sha256": "",
-  "changelog": "v2.0.10：修「网页/模拟器能播、车机播不了」的共因。诊断在网页版、模拟器、车机一致出现「脚本 47 / 执行成功 0 / 加载失败 无 / 可用来源 0」。真因是 lx-runtime 为每个音源脚本创建以 window 为原型的 scope 后执行 scope.name = 脚本名，命中 Window 的 name 访问器 setter，抛 TypeError: Illegal invocation；该行位于脚本执行的 try 之外，异常只被 app.js 的 catch 静默 console.error，不进入加载统计，诊断因此显示「失败 无、来源 0」。本版改用 defineProperty 创建自有属性绕开访问器，window.lx 的临时替换同样改为 defineProperty 并在 finally 按描述符还原；同时把宿主层加载异常写入诊断报告。另将酷我→网易云同曲映射候选数从 10 提到 30。"
+  "changelog": "v2.0.11：修「车机上点检查更新没反应」。真因是清单拉取串行：两个源各自 8s 请求 + 3s 原生桥兜底，最坏要 22 秒才有结果，界面全程只有一行小字停在「正在检查…」，车机上等同于没反应；另外 2.0.6 的「立即更新」是把 APK 地址丢给系统浏览器，车机没有浏览器，点了必然静默无响应。本版把两个清单源改为并行竞速，谁先成功用谁，最坏等待从 22s 降到 11s；点击瞬间即弹提示并把按钮置灰，检查完成或失败都会给一句明确结果，同时防止连点导致请求互相覆盖；「下载并安装」沿用 2.0.7 的应用内 DownloadManager，不再依赖车机浏览器。顺带把 UA 与断网兜底清单的版本号从 2.0.9 更正为 2.0.11。"
 }

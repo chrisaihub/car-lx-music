@@ -16,8 +16,8 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.10';
-const APP_UA = 'CarLXMusic/2.0.9';
+const APP_VERSION = '2.0.11';
+const APP_UA = 'CarLXMusic/2.0.11';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
 const CARLX_TOKEN = 'carlx_9f3d7a1e6b5240c8a7d15e93b6f0247c';
@@ -3530,18 +3530,40 @@ async function fetchUpdateManifest() {
       errors.push('同目录 ' + ((e && e.message) || e));
     }
   }
-  for (const url of UPDATE_MANIFEST_SOURCES) {
-    const short = url.indexOf('raw.githubusercontent') >= 0 ? 'GitHub raw' : '自有服务';
-    try {
-      const d = await httpJson('GET', url + '?t=' + Date.now(), { 'accept': 'application/json' }, '', 8000);
-      const body = parseJsonBody(d);
-      if (body && body.version) return { info: body, source: short, errors: errors };
-      errors.push(short + ' 返回内容无 version（HTTP ' + ((d && d.statusCode) || 0) + '）');
-    } catch (e) {
-      errors.push(short + ' ' + ((e && e.message) || e));
-    }
-  }
-  return { info: null, source: '', errors: errors };
+  // v2.0.11：并行竞速。以前串行拉两个源，各自 8s 请求 + 3s 兜底 = 最坏 22s
+  // 界面只停在「正在检查…」，车机上很容易被当成「按了没反应」。现在取最先成功的那个。
+  return await new Promise((resolve) => {
+    let pending = UPDATE_MANIFEST_SOURCES.length;
+    let settled = false;
+    const errs = {};
+    const done = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+    UPDATE_MANIFEST_SOURCES.forEach((url, idx) => {
+      const short = url.indexOf('raw.githubusercontent') >= 0 ? 'GitHub raw' : '自有服务';
+      httpJson('GET', url + '?t=' + Date.now(), { 'accept': 'application/json' }, '', 8000)
+        .then((d) => {
+          const body = parseJsonBody(d);
+          if (body && body.version) {
+            done({ info: body, source: short, errors: errors.slice() });
+            return;
+          }
+          errs[idx] = short + ' 返回内容无 version（HTTP ' + ((d && d.statusCode) || 0) + '）';
+        })
+        .catch((e) => {
+          errs[idx] = short + ' ' + ((e && e.message) || e);
+        })
+        .then(() => {
+          pending--;
+          if (pending === 0) {
+            const list = Object.keys(errs).sort().map((k) => errs[k]);
+            done({ info: null, source: '', errors: errors.concat(list) });
+          }
+        });
+    });
+  });
 }
 
 function fmtDateTime(ts) {
@@ -3607,17 +3629,35 @@ async function downloadAndInstall() {
   diagLog('UPD', '浏览器下载 ' + ver + ' → ' + url);
 }
 
+let updateChecking = false;   // v2.0.11：防重复点击，避免并发请求互相覆盖界面文字
 async function checkUpdate(silent) {
+  if (updateChecking) {
+    if (!silent) toast('正在检查，请稍候…');
+    return;
+  }
+  updateChecking = true;
   const res = $('#update-result');
   const detail = $('#update-detail');
   const doBtn = $('#btn-do-update');
+  const chkBtn = $('#btn-check-update');
+  // v2.0.11：点击瞬间必须给出可见反馈（toast + 置灰），不能只有一行小字在变
+  if (!silent) {
+    toast('正在检查更新…');
+    if (chkBtn) { chkBtn.disabled = true; }
+  } else if (chkBtn) {
+    chkBtn.disabled = true;
+  }
   if (!silent && res) res.textContent = '正在检查…';
   if (detail) detail.textContent = '';
+
   let got = { info: null, source: '', errors: [] };
   try {
     got = await fetchUpdateManifest();
   } catch (e) {
     got = { info: null, source: '', errors: [String((e && e.message) || e)] };
+  } finally {
+    updateChecking = false;
+    if (chkBtn) { chkBtn.disabled = false; }
   }
   const info = got.info;
 
@@ -3626,6 +3666,7 @@ async function checkUpdate(silent) {
     if (res) res.textContent = silent ? '检查失败（可手动重试）' : '检查失败：网络不可用，请稍后重试';
     if (detail) detail.textContent = got.errors.length ? '失败明细：' + got.errors.join('；') : '';
     diagLog('UPD', '拉取清单失败：' + (got.errors.join('；') || '未知'));
+    if (!silent) toast('检查失败：网络不可用');
     return;
   }
 
@@ -3649,6 +3690,7 @@ async function checkUpdate(silent) {
         + (info.sha256 ? ' · SHA256 ' + String(info.sha256).slice(0, 12) + '…' : '');
     }
     if (doBtn) doBtn.classList.remove('hidden');
+    toast('发现新版本 v' + info.version);
   } else {
     if (res) res.textContent = '已是最新版本（v' + APP_VERSION + '）';
     if (detail) {
@@ -3656,6 +3698,7 @@ async function checkUpdate(silent) {
         + ' · 来源 ' + got.source + (got.errors.length ? ' · 其他源失败：' + got.errors.join('；') : '');
     }
     if (doBtn) doBtn.classList.add('hidden');
+    if (!silent) toast('已是最新版本 v' + APP_VERSION);
   }
 }
 
