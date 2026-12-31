@@ -6,7 +6,7 @@
     "https://carlx.chrishub.top/CarLXMusic-v3.0.3-android.apk",
     "https://carlx.chrishub.top/CarLXMusic-android.apk"
   ],
-  "size": 10434561,
-  "sha256": "b78c1c08ea3d98119d8086c65220e94b96535d53ec7a8dcdda926ae41edc23f4",
+  "size": 10481552,
+  "sha256": "72f53ac9bd30fe7671a2dfedafda521796d5c5ddd081f276451c393baa890ce5",
   "changelog": "v3.0.3（树莓派统一后台 + 多端数据同步）：① carlx-api 扩 /api/sync/v2（条目级 LWW、rev 增量、删除墓碑）、/api/songlist、/api/history、/api/music-url（服务端统一取链兜底）；② 车机本地 SQLite 离线缓存，收藏/歌单/播放历史/设置离线可读可改、联网自动推拉合并；③ 新增「我的」页：收藏 / 歌单 / 播放历史；④ 设置页「多端同步」卡片：同步状态、同步令牌、立即同步、自动同步开关、音质切换；⑤ 收藏/历史条目可直接播放（中继 / 服务端取链 / 跨源兜底）。"
 }
