@@ -16,6 +16,12 @@
  *   2. 新增 /api/lx/probe —— 服务端侧直链探测（状态码 / 内容类型 / 长度 / 耗时），
  *      供车机诊断报告给出可信的「音频链路」结论。
  *   3. /api/lx/url 支持 proxy=1，直接返回音频反代地址。
+ *
+ * v3.0.2（服务端侧）变更：
+ *   1. 新增 /CarLXMusic-v<X.Y.Z>-android.apk —— 带版本号的安装包路由（与别名
+ *      /CarLXMusic-android.apk 共用 handleApk，Range / HEAD / 404 语义一致）。
+ *      此前 router 是固定白名单，清单 mirrors[0] 的带版本号地址会 404，
+ *      自动更新只能降级到别名镜像。
  */
 const http = require('http');
 const fs = require('fs');
@@ -30,6 +36,8 @@ const DIAG_DIR = path.join(DATA, 'diag');
 const SYNC_FILE = path.join(DATA, 'sync.json');
 const MANIFEST_FILE = path.join(DATA, 'app-update.json');
 const APK_FILE = path.join(DATA, 'CarLXMusic-android.apk');
+// 带版本号的安装包：仅放行 /CarLXMusic-v<数字.数字.数字>-android.apk，取 basename 防目录穿越
+const APK_VERSIONED_RE = /^\/CarLXMusic-v[0-9]+\.[0-9]+\.[0-9]+-android\.apk$/;
 const MAX_BODY = 2 * 1024 * 1024;
 
 for (const d of [DATA, DIAG_DIR]) {
@@ -797,13 +805,15 @@ function handleManifest(req, res, url, method) {
 // 车机在国内网络拉 435KB 的包，链路抖动时经常中途断流；原实现一律返回 200 +
 // 完整 Content-Length，系统 DownloadManager 无法续传，只能从头重下，
 // 表现为「在线更新下载失败 / 卡在某个百分比」。这里按 RFC 7233 处理单段 Range。
-function handleApk(req, res) {
+function handleApk(req, res, p) {
+  // p 为请求路径；带版本号路由取 data 目录下同名文件，别名路由仍指向固定别名文件
+  const file = (p && p !== '/CarLXMusic-android.apk') ? path.join(DATA, path.basename(p)) : APK_FILE;
   let st;
-  try { st = fs.statSync(APK_FILE); } catch (e) { return send(res, 404, 'APK 尚未发布'); }
+  try { st = fs.statSync(file); } catch (e) { return send(res, 404, 'APK 尚未发布'); }
   const size = st.size;
   const base = {
     'Content-Type': 'application/vnd.android.package-archive',
-    'Content-Disposition': 'attachment; filename="CarLXMusic-android.apk"',
+    'Content-Disposition': 'attachment; filename="' + path.basename(file) + '"',
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'public, max-age=300',
     'Last-Modified': st.mtime.toUTCString(),
@@ -825,12 +835,12 @@ function handleApk(req, res) {
         'Content-Length': end - start + 1,
       }, base));
       if (req.method === 'HEAD') return res.end();
-      return fs.createReadStream(APK_FILE, { start: start, end: end }).pipe(res);
+      return fs.createReadStream(file, { start: start, end: end }).pipe(res);
     }
   }
   res.writeHead(200, Object.assign({ 'Content-Length': size }, base));
   if (req.method === 'HEAD') return res.end();
-  fs.createReadStream(APK_FILE).pipe(res);
+  fs.createReadStream(file).pipe(res);
 }
 
 const server = http.createServer((req, res) => {
@@ -855,7 +865,7 @@ const server = http.createServer((req, res) => {
   if (p === '/api/sync') return handleSync(req, res, url, m);
   if (p === '/api/sync/meta') return handleSyncMeta(req, res, url);
   if (p === '/app-update.json') return handleManifest(req, res, url, m);
-  if (p === '/CarLXMusic-android.apk' && (m === 'GET' || m === 'HEAD')) return handleApk(req, res);
+  if ((p === '/CarLXMusic-android.apk' || APK_VERSIONED_RE.test(p)) && (m === 'GET' || m === 'HEAD')) return handleApk(req, res, p);
 
   // 自建音源代理（v2.0.6）
   if (p === '/api/lx/search' && m === 'GET') {
