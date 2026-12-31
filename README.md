@@ -23,6 +23,26 @@ AIGC:
 
 ---
 
+## 🆕 V3.0.1 原生版（技术路线 B：Kotlin + Compose + 内嵌 QuickJS）
+
+> 从 3.0.1 起，APK 不再走 WebView 壳，而是**原生 Android 工程**（目录 `android/`，Gradle 构建）；
+> 旧 `public/` 网页版继续保留为 Web 端（`https://carmusic.chrishub.top/`）。
+
+| 项 | 说明 |
+|---|---|
+| 工程 | `android/`（AGP 8.5.2 + Kotlin 2.0.21 + Jetpack Compose，compileSdk 34 / minSdk 21） |
+| 音源引擎 | QuickJS（`io.github.taoweiji.quickjs:quickjs-android:1.4.6`）跑洛雪音源脚本：`assets/js/lx-utils.js` + `native-lx-runtime.js`；清单来自 `/api/sources`，本地 12h 缓存；10 个会死循环的混淆/自毁脚本黑名单跳过 |
+| 在线自动更新 | 启动静默检查（4 个清单源取最高版本）→ 应用内下载（断点续传）→ SHA256 + 签名证书校验 → 自动拉起系统安装器；发现新版本默认自动下载并校验 |
+| 产物命名 | `CarLXMusic-v3.0.1-android.apk`（带版本号）+ `CarLXMusic-android.apk`（最新版别名）；CI Release 同时产出 `app-update.json`（真实 size/sha256） |
+| 版本号入口 | `android/gradle.properties`：`CARLX_VERSION_NAME=3.0.1` / `CARLX_VERSION_CODE=301` |
+| 签名 | 同包名 `com.carlx.music` + 固定签名证书，可直接覆盖 3.0.0 及更早版本，不丢数据 |
+| 本地构建 | `./build-apk.sh`（需 JDK 17 + Android SDK platform-34 / build-tools 34；本地签名密钥库放 `android/signing/carlx-release.p12`） |
+| 测试 | `npm run test:native`（QuickJS WASM 跑真实音源脚本：46 脚本 / 208 来源）；`npm run test`（网页版 Playwright e2e） |
+
+版本规划（V3.0.1 → V3.1.0 共 8 版，V3.1.0 前全部完成）见 `car-lx-music-PRD.md` 第七节。
+
+---
+
 ## ✨ 改造内容
 
 ### 1. 功能（保留原有 + 新增自定义列表）

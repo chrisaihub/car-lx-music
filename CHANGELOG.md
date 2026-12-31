@@ -13,6 +13,44 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-31] v3.0.1：原生 APK 底座（Kotlin + Compose + QuickJS）+ 在线自动更新 + 版本化安装包
+
+**技术路线切换**：按用户决策采用 **方案 B（原生 Kotlin 重写 + 内嵌 QuickJS 跑音源脚本）**，从 WebView 壳切到原生工程（`android/` 改为 Gradle 工程，包名仍 `com.carlx.music`，固定签名不变，可直接覆盖 3.0.0 及更早版本）。
+
+**① 原生底座**
+- `android/` 重构为标准 Gradle 工程：AGP 8.5.2 + Kotlin 2.0.21 + Compose（BOM 2024.06.00），compileSdk 34 / minSdk 21；
+- 版本号唯一入口 `android/gradle.properties`：`CARLX_VERSION_NAME=3.0.1` / `CARLX_VERSION_CODE=301`；
+- 旧 `MainActivity.java`（WebView 壳）与手写 javac/d8/aapt2 构建脚本退役，`build-apk.sh` 改为调 Gradle 并产出带版本号文件。
+
+**② QuickJS 音源沙箱（`SourceEngine.kt` + `assets/js/native-lx-runtime.js`）**
+- 依赖 `io.github.taoweiji.quickjs:quickjs-android:1.4.6`（AAR 自带 arm64-v8a / armeabi-v7a / x86 / x86_64）；
+- 与网页版同一套 `lx` 协议：`EVENT_NAMES` / `on` / `send` / `request`（`carLxRequest` 原生桥同步 HTTP 回传，回调语义与 `public/lx-runtime.js` 一致）/ `utils`（复用 `public/lx-utils.js` 同一份 md5/aes/rsa/buffer 实现）/ `currentScriptInfo`；
+- 脚本清单走 `{base}/api/sources`（候选基址：carmusic 网关 → 树莓派），脚本 `{base}/sources/<name>`，本地 12 小时缓存 + 失败回落缓存；
+- 死循环防护沿用 3.0.0 黑名单 + 内容特征（jsjiami / obfuscator.io / md5 自毁），10 个危险脚本 Kotlin 侧预跳过，JS 侧再校一遍兜底（当前 QuickJS AAR 未暴露中断处理器，无法用指令计数超时中断，故采用预过滤策略）；
+- 补齐 QuickJS 缺的浏览器垫片：`atob/btoa`、`TextEncoder/TextDecoder`、`crypto.getRandomValues`、`queueMicrotask`、`setTimeout`（宿主在加载后统一泵出）、`console` 回传原生日志。
+
+**③ 应用内在线自动更新（`Updater.kt`）**
+- 启动静默检查 + 手动「检查更新」；清单并行拉取 4 个候选源（GitHub Release 资产 `releases/latest/download/app-update.json` 为权威源 → 网页网关 → raw → 树莓派），取 versionCode 最高的一份；
+- 下载：应用内下载到 `getExternalFilesDir("updates")`，支持断点续传（`Range`），主地址失败自动换镜像；
+- 校验：APK 大小 + SHA256 + **签名证书与本机一致**（不一致直接拒绝安装并删除分片）；
+- 安装：`FileProvider` → 系统安装器；Android 8+ 未授权时先跳「安装未知应用」页，返回后 `onResume` 自动继续；
+- 发现新版本默认自动下载并校验（设置可关），校验通过后展示「立即安装 vX」。
+
+**④ 安装包带版本号**
+- 产物：`CarLXMusic-v3.0.1-android.apk` + `CarLXMusic-android.apk`（最新版别名，兼容旧壳兜底地址）；CI Release 同时附 `app-update.json`（真实 size/sha256）；
+- CI（`.github/workflows/build.yml`）改 Gradle 构建；`public/app-update.json` 不再作为构建触发路径（避免「回填清单 → 重新构建 → sha 又变」的死循环）。
+
+**⑤ 验证**
+- `npm run test:native`（quickjs-emscripten 同引擎跑真实音源脚本）：56 个索引脚本，预跳过黑名单 10 个，沙箱内 46 个脚本执行成功 45、注册 40 个脚本、**208 个来源可用**、失败 1（聚合API接口(decrypt) 自检失败）、0 个死循环；
+- `npm run test`（Playwright e2e）：6 通过 / 0 失败；
+- 本地 Gradle `assembleDebug` / `assembleRelease` 编译通过；APK 校验：`com.carlx.music` / versionCode 301 / versionName 3.0.1 / 含 4 个 ABI 的 QuickJS `.so`；
+- CI 构建成功并发布 GitHub Release v3.0.1（固定签名证书）。
+
+**遗留 / 下一步**
+- 树莓派侧 APK 与 `app-update.json` 由 Marvis 按交接单更新（本版起镜像文件名带版本号）；
+- V3.0.2：搜索 + 取链 + 原生播放（Media3）。
+
+
 ## [2026-12-31] v3.0.0：整合 2.0.14/2.0.15 全部修复（恢复丢失功能 + 在线加载 + 离线提示）
 
 **背景**：v2.0.12「基于远程 v2.0.11 继续」时把本地 12 月 15 日加的一批功能覆盖掉了（它们只活在 `git stash@{0}` 里）——智能测速排序、跨源回退取链、音质自动降级、接口失效源黑名单、网络/播放诊断、APK 在线加载壳。再加上车机装的是旧 APK/旧内嵌资源，用户侧表现为「搜不到歌、诊断只剩一点点、铭牌没了」的「原始状态」。本版一次性全部恢复并补齐：
