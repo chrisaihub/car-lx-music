@@ -11,8 +11,9 @@ on:
       - '.github/workflows/build.yml'
       - 'android/**'
       - 'build-apk.sh'
-      - 'public/app-update.json'
       - 'package.json'
+      # 故意不包含 public/app-update.json：该文件只在构建完成后按真实 size/sha256 回填提交，
+      # 若它也触发构建，回填提交会再次重建 APK 产生新的 sha，形成死循环 / 清单永远对不上。
 
 permissions:
   contents: write
