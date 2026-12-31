@@ -6,7 +6,7 @@
     "https://carlx.chrishub.top/CarLXMusic-v3.0.1-android.apk",
     "https://carlx.chrishub.top/CarLXMusic-android.apk"
   ],
-  "size": 0,
-  "sha256": "",
+  "size": 8081423,
+  "sha256": "2a6f078e1500b7028e405f0c81544b03308aeb770fb10e39f24b797eaf6e17be",
   "changelog": "v3.0.1（原生底座 + 在线自动更新 · 技术路线 B 开工）：① 全新原生工程：Kotlin + Jetpack Compose 车机横屏界面，不再是 WebView 壳；② QuickJS 沙箱跑洛雪音源脚本：拉取 /api/sources 清单 + 本地缓存，10 个会死循环的混淆/自毁脚本黑名单跳过，实测 208 个来源可用；③ 应用内在线自动更新：启动静默检查、多清单取最高版本、应用内下载（断点续传）、SHA256 + 签名校验、拉起系统安装器；发现新版本默认自动下载并校验；④ 安装包带版本号：CarLXMusic-v3.0.1-android.apk；⑤ 同包名同签名，可直接覆盖 3.0.0 及更早版本。"
 }
