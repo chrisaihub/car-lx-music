@@ -77,6 +77,14 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.core:core-ktx:1.13.1")
 
-    // 技术路线 B：内嵌 QuickJS 跑洛雪音源脚本（AAR 自带 arm64-v8a / armeabi-v7a .so）
-    implementation("io.github.taoweiji.quickjs:quickjs-android:1.4.6")
+    // 技术路线 B：内嵌 QuickJS 跑洛雪音源脚本。
+    // V3.0.2 起从 taoweiji quickjs-android 换到 dokar3 quickjs-kt（alpha13 = 兼容 Kotlin 2.0.21 的最后一版）：
+    // 旧 AAR 不驱动 JS Promise 微任务（JS_ExecutePendingJob），音源脚本里的 await / .then 永远不落地；
+    // 新 AAR 在 evaluate 里驱动 pending job，并与协程桥接 asyncFunction，搜索/取链才能并发跑起来。
+    implementation("io.github.dokar3:quickjs-kt-android:1.0.0-alpha13")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // V3.0.2：Media3 播放（ExoPlayer + MediaSession 后台播放 / 通知 / 媒体键 / 音频焦点）
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-session:1.4.1")
 }

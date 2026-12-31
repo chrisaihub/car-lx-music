@@ -1,12 +1,12 @@
 {
-  "version": "3.0.1",
-  "versionCode": 301,
-  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.1/CarLXMusic-v3.0.1-android.apk",
+  "version": "3.0.2",
+  "versionCode": 302,
+  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.2/CarLXMusic-v3.0.2-android.apk",
   "mirrors": [
-    "https://carlx.chrishub.top/CarLXMusic-v3.0.1-android.apk",
+    "https://carlx.chrishub.top/CarLXMusic-v3.0.2-android.apk",
     "https://carlx.chrishub.top/CarLXMusic-android.apk"
   ],
   "size": 8081423,
   "sha256": "2a6f078e1500b7028e405f0c81544b03308aeb770fb10e39f24b797eaf6e17be",
-  "changelog": "v3.0.1（原生底座 + 在线自动更新 · 技术路线 B 开工）：① 全新原生工程：Kotlin + Jetpack Compose 车机横屏界面，不再是 WebView 壳；② QuickJS 沙箱跑洛雪音源脚本：拉取 /api/sources 清单 + 本地缓存，10 个会死循环的混淆/自毁脚本黑名单跳过，实测 208 个来源可用；③ 应用内在线自动更新：启动静默检查、多清单取最高版本、应用内下载（断点续传）、SHA256 + 签名校验、拉起系统安装器；发现新版本默认自动下载并校验；④ 安装包带版本号：CarLXMusic-v3.0.1-android.apk；⑤ 同包名同签名，可直接覆盖 3.0.0 及更早版本。"
+  "changelog": "v3.0.2（搜索 + 取链 + 原生播放）：① 音源引擎换为 dokar3/quickjs-kt（驱动 JS Promise 微任务 + 协程异步桥），修复脚本里 await/.then 不落地的问题；② 多源并发搜索 + 智能测速排序两波（优选最快 3 源，0 结果自动扩全量）+ 结果增量上屏；③ 取链：音质自动降级（320k→128k）、http 自动升级 https、自建中继兜底、跨源回退；④ Media3 播放（ExoPlayer + MediaSession 后台播放 / 通知 / 媒体键 / 音频焦点），每条候选地址真实试播；⑤ 车机横屏 UI：搜索页 + 结果列表 + 底部播放栏 + 设置页。"
 }

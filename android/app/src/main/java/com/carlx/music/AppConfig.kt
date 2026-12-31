@@ -28,6 +28,9 @@ object AppConfig {
         "https://carlx.chrishub.top",
     )
 
+    /** 自建后台（音频中继 /api/lx/audio 等），树莓派经 Cloudflare Tunnel 暴露 */
+    const val relayBase: String = "https://carlx.chrishub.top"
+
     fun shortName(url: String): String = when {
         url.contains("releases/latest/download") -> "GitHub Release 清单"
         url.contains("carmusic.chrishub.top") -> "网页网关"

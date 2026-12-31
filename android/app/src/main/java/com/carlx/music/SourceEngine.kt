@@ -1,24 +1,28 @@
 package com.carlx.music
 
 import android.content.Context
-import com.quickjs.JSArray
-import com.quickjs.JSContext
-import com.quickjs.JSFunction
-import com.quickjs.JSObject
-import com.quickjs.JavaCallback
-import com.quickjs.QuickJS
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.asyncFunction
+import com.dokar.quickjs.binding.function
+import com.dokar.quickjs.evaluate
+import kotlinx.coroutines.Dispatchers
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * 原生音源引擎（技术路线 B）：QuickJS 沙箱执行洛雪音源脚本。
  *
- * 结构：
- *   本类(Kotlin) → 注册 carLxRequest / carLxLog 两个原生函数
- *   assets/js/lx-utils.js          —— 洛雪运行时工具（md5/aes/rsa/buffer，与网页版同一份）
- *   assets/js/native-lx-runtime.js —— lx API 协议 + 作用域隔离 + 死循环脚本识别
+ * V3.0.2 更换引擎实现：taoweiji/quickjs-android（1.4.6，不驱动 JS Promise 微任务）→
+ * dokar3/quickjs-kt（1.0.0-alpha13，evaluate 自动驱动 pending job + asyncFunction 协程桥）。
+ * 旧引擎下音源脚本里的 `await lx.request(...)` / `.then(...)` 永远不会落地，搜索与取链无法工作。
  *
- * 注意：QuickJS 当前 AAR 未暴露中断处理器，死循环防护沿用 3.0.0 的「名称黑名单 + 内容特征」，
- *       实际任务在后台线程执行，不影响界面。
+ * 结构：
+ *   本类(Kotlin) → 注册 carLxRequest（asyncFunction，HTTP 走 IO 协程）/ carLxLog
+ *   assets/js/lx-utils.js          —— 洛雪运行时工具（md5/aes/rsa/buffer）
+ *   assets/js/native-lx-runtime.js —— lx API 协议 + 作用域隔离 + 搜索/取链调度
+ *
+ * 死循环防护：当前引擎版本未暴露中断处理器，沿用「名称黑名单 + 内容特征」预过滤，
+ * 且全部执行都在后台协程，不阻塞界面。
  */
 class SourceEngine(private val ctx: Context) {
 
@@ -33,6 +37,8 @@ class SourceEngine(private val ctx: Context) {
         val empty: List<String>,
         val skipped: List<String>,
     )
+
+    data class InvokeResult(val ok: Boolean, val data: Any?, val error: String)
 
     companion object {
         /** 已确认会在沙箱内死循环/自毁的脚本（与网页版 3.0.0 黑名单 + 3 个 jsjiami 混淆源一致） */
@@ -50,10 +56,14 @@ class SourceEngine(private val ctx: Context) {
         )
 
         fun isKnownHang(name: String): Boolean = HANG_NAMES.any { name.contains(it) }
+
+        /** 生成 JS 字符串字面量（JSON 转义之外再处理 U+2028/U+2029，避免被当成换行） */
+        private fun quote(s: String): String = JSONObject.quote(s)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
     }
 
-    private var quickJS: QuickJS? = null
-    private var jsContext: JSContext? = null
+    private var qjs: QuickJs? = null
     private val logs = ArrayList<String>()
 
     private fun asset(path: String): String =
@@ -68,54 +78,53 @@ class SourceEngine(private val ctx: Context) {
 
     fun drainLogs(): List<String> = synchronized(logs) { ArrayList(logs).also { logs.clear() } }
 
+    fun isReady(): Boolean = qjs != null
+
     fun close() {
         try {
-            jsContext?.close()
+            qjs?.close()
         } catch (_: Throwable) {
         }
-        try {
-            quickJS?.close()
-        } catch (_: Throwable) {
-        }
-        jsContext = null
-        quickJS = null
+        qjs = null
     }
 
     data class Progress(val done: Int, val total: Int, val name: String)
 
     /**
-     * 同步加载全部音源脚本（必须在后台线程调用）。
+     * 加载全部音源脚本（后台协程调用）。
      * @param files 索引返回的全部脚本名
      * @param fetch 按脚本名取源码（网络 + 缓存）
      */
-    fun loadAll(files: List<String>, fetch: (String) -> String?, onProgress: (Progress) -> Unit): LoadStat {
+    suspend fun loadAll(files: List<String>, fetch: (String) -> String?, onProgress: (Progress) -> Unit): LoadStat {
         close()
         synchronized(logs) { logs.clear() }
 
-        val js = QuickJS.createRuntime()
-        val c = js.createContext()
-        quickJS = js
-        jsContext = c
-
-        val requestFn = JSFunction(c, JavaCallback { _: JSObject?, args: JSArray? ->
-            bridgeRequest(args?.getString(0) ?: "")
-        })
-        val logFn = JSFunction(c, JavaCallback { _: JSObject?, args: JSArray? ->
-            val level = args?.getString(0) ?: "I"
-            val msg = args?.getString(1) ?: ""
+        val js = QuickJs.create(Dispatchers.IO)
+        try {
+            js.memoryLimit = 512L * 1024 * 1024
+            js.maxStackSize = 2L * 1024 * 1024
+        } catch (_: Throwable) {
+        }
+        js.function("carLxLog") { args ->
+            val level = args.getOrNull(0)?.toString() ?: "I"
+            val msg = args.getOrNull(1)?.toString() ?: ""
             appendLog("[$level] $msg")
             null
-        })
-        c.set("carLxRequest", requestFn)
-        c.set("carLxLog", logFn)
+        }
+        // 宿主异步桥：返回 Promise，block 作为协程跑在 Dispatchers.IO（多个音源可并发）
+        js.asyncFunction("carLxRequest") { args ->
+            val payload = args.getOrNull(0)?.toString() ?: ""
+            bridgeRequest(payload)
+        }
+        qjs = js
 
-        // 引导：提供 window/self/global 别名 → 加载 lx-utils（工具库）→ 加载原生运行时
-        c.executeVoidScript(
+        // 引导：window/self/global 别名 → lx-utils → 原生运行时
+        js.evaluate<Any?>(
             "globalThis.window = globalThis; globalThis.self = globalThis; globalThis.global = globalThis;",
             "boot.js",
         )
-        c.executeVoidScript(asset("js/lx-utils.js"), "lx-utils.js")
-        c.executeVoidScript(asset("js/native-lx-runtime.js"), "native-lx-runtime.js")
+        js.evaluate<Any?>(asset("js/lx-utils.js"), "lx-utils.js")
+        js.evaluate<Any?>(asset("js/native-lx-runtime.js"), "native-lx-runtime.js")
 
         val skipped = ArrayList<String>()
         val total = files.size
@@ -137,39 +146,104 @@ class SourceEngine(private val ctx: Context) {
             if (code.isNullOrEmpty()) {
                 appendLog("[E] 脚本为空 $name")
                 try {
-                    c.set("__carLxName", name)
-                    c.set("__carLxFail__", "源码下载失败")
-                    c.executeVoidScript("__LX_API__.markFailed(__carLxName, 'FetchFailed', __carLxFail__);", "mark.js")
+                    js.evaluate<Any?>("__LX_API__.markFailed(${quote(name)}, 'FetchFailed', '源码下载失败');", "mark.js")
                 } catch (_: Throwable) {
                 }
             } else {
                 try {
-                    c.set("__carLxName", name)
-                    c.set("__carLxCode", code)
-                    c.executeVoidScript("__LX_API__.loadScript(__carLxName, __carLxCode);", "load")
+                    js.evaluate<Any?>("__LX_API__.loadScript(${quote(name)}, ${quote(code)});", "load")
                 } catch (t: Throwable) {
                     appendLog("[E] 执行异常 $name: ${(t.message ?: t.javaClass.simpleName).take(160)}")
-                }
-                try {
-                    c.set("__carLxCode", "")
-                } catch (_: Throwable) {
                 }
             }
         }
         onProgress(Progress(total, total, "收尾（运行计时器）"))
 
         try {
-            c.executeVoidScript("__LX_API__.runTimers(); __LX_API__.runTimers();", "timers.js")
+            js.evaluate<Any?>("__LX_API__.runTimers(); __LX_API__.runTimers();", "timers.js")
         } catch (t: Throwable) {
             appendLog("[W] runTimers: ${t.message ?: t.javaClass.simpleName}")
         }
         val statJson = try {
-            c.executeStringScript("JSON.stringify(__LX_API__.getLoadStat())", "stat.js")
+            js.evaluate<String>("JSON.stringify(__LX_API__.getLoadStat())", "stat.js")
         } catch (t: Throwable) {
             appendLog("[E] getLoadStat: ${t.message ?: t.javaClass.simpleName}")
             null
         }
         return parseStat(statJson, skipped)
+    }
+
+    /** 读取已注册的音源列表（JSONArray：key/scriptId/scriptName/platform/name/actions/qualitys） */
+    suspend fun listSources(): List<SourceRef> {
+        val js = qjs ?: return emptyList()
+        val raw = try {
+            js.evaluate<String>("JSON.stringify(__LX_API__.getSourceList())", "sources.js")
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<SourceRef>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val actions = ArrayList<String>()
+                o.optJSONArray("actions")?.let { a -> for (j in 0 until a.length()) actions.add(a.optString(j)) }
+                val qualitys = ArrayList<String>()
+                o.optJSONArray("qualitys")?.let { a -> for (j in 0 until a.length()) qualitys.add(a.optString(j)) }
+                out.add(
+                    SourceRef(
+                        key = o.optString("key"),
+                        scriptId = o.optInt("scriptId", -1),
+                        platform = o.optString("platform"),
+                        name = o.optString("name"),
+                        scriptName = o.optString("scriptName"),
+                        actions = actions,
+                        qualitys = qualitys,
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * 并发搜索多个音源（每源一次 invokeRequest）。
+     * @param sources JSONArray，元素 {key, scriptId, platform, actions:["search"], name}
+     * @return JSONArray，元素 {key, ok, ms, list:[...] | error}
+     */
+    suspend fun searchMany(sources: JSONArray, keyword: String, limit: Int = 25): JSONArray {
+        val js = qjs ?: return JSONArray()
+        val code = "__LX_API__.beginSearch(${quote(sources.toString())}, ${quote(keyword)}, $limit);"
+        js.evaluate<Any?>(code, "search.js")
+        val res = js.evaluate<String>("__LX_API__.takeResult()", "take.js")
+        return try {
+            JSONArray(res)
+        } catch (e: Exception) {
+            val err = JSONObject().put("key", "").put("ok", false).put("ms", 0).put("error", "搜索结果解析失败：${e.message}")
+            JSONArray().put(err)
+        }
+    }
+
+    /**
+     * 调用某音源的 request 处理器（search / musicUrl / lyric / pic 等），返回 {ok, data} 或 {ok:false, error}。
+     */
+    suspend fun invoke(scriptId: Int, source: String, action: String, info: JSONObject): InvokeResult {
+        val js = qjs ?: return InvokeResult(false, null, "音源引擎未就绪")
+        return try {
+            val code = "__LX_API__.beginInvoke($scriptId, ${quote(source)}, ${quote(action)}, ${quote(info.toString())});"
+            js.evaluate<Any?>(code, "invoke.js")
+            val res = js.evaluate<String>("__LX_API__.takeResult()", "take.js")
+            val o = JSONObject(res)
+            if (o.optBoolean("ok")) {
+                InvokeResult(true, if (o.isNull("data")) null else o.opt("data"), "")
+            } else {
+                InvokeResult(false, null, o.optString("error", "音源未返回结果"))
+            }
+        } catch (t: Throwable) {
+            InvokeResult(false, null, t.message ?: t.javaClass.simpleName)
+        }
     }
 
     private fun parseStat(json: String?, skipped: List<String>): LoadStat {
@@ -203,7 +277,7 @@ class SourceEngine(private val ctx: Context) {
         }
     }
 
-    // ---------- 原生桥：lx.request ----------
+    // ---------- 原生桥：lx.request（阻塞 HTTP，运行在 IO 协程里） ----------
     private fun bridgeRequest(payloadJson: String): String {
         return try {
             val p = JSONObject(payloadJson)
@@ -220,7 +294,7 @@ class SourceEngine(private val ctx: Context) {
             }
             val rawBody = p.optString("body", "")
             val body = if (method == "GET" || method == "HEAD" || rawBody.isEmpty()) null else rawBody
-            val timeout = p.optInt("timeout", 15000).coerceIn(3000, 25000)
+            val timeout = p.optInt("timeout", 15000).coerceIn(3000, 20000)
             val r = Http.request(url, method, headers, body, timeout)
             val o = JSONObject()
             o.put("ok", r.ok)

@@ -173,13 +173,113 @@
     }
   };
 
-  // ---------- 原生 HTTP 桥 ----------
-  function nativeRequest(payload) {
-    var raw = global.carLxRequest(JSON.stringify(payload));
-    if (typeof raw !== 'string' || !raw) return { ok: false, error: '原生桥无响应' };
-    try { return JSON.parse(raw); } catch (e) { return { ok: false, error: '原生桥返回非 JSON' }; }
-  }
+  // ---------- ES 运行时垫片（v3.0.2：与网页版 lx-runtime.js 对齐） ----------
+  // QuickJS 版本略旧时，脚本里常用的 Promise.any / replaceAll / at 等可能缺失，统一补齐
+  (function installPolyfills() {
+    function def(obj, key, value) {
+      try {
+        Object.defineProperty(obj, key, { value: value, writable: true, configurable: true, enumerable: false });
+      } catch (e) { /* 只读环境跳过 */ }
+    }
+    if (!global.AggregateError) {
+      def(global, 'AggregateError', function (errors, message) {
+        var e = new Error(message || 'All promises were rejected');
+        e.name = 'AggregateError';
+        e.errors = Array.prototype.slice.call(errors || []);
+        return e;
+      });
+    }
+    if (!global.Promise.any) {
+      def(global.Promise, 'any', function (iterable) {
+        return new global.Promise(function (resolve, reject) {
+          var items = [];
+          try { items = Array.prototype.slice.call(iterable); } catch (e) { return reject(e); }
+          var len = items.length;
+          var errors = new Array(len);
+          var remain = len;
+          var settled = false;
+          function failAll() {
+            settled = true;
+            reject(new global.AggregateError(errors, 'All promises were rejected'));
+          }
+          if (!len) { errors.length = 0; return failAll(); }
+          items.forEach(function (p, i) {
+            global.Promise.resolve(p).then(function (v) {
+              if (settled) return;
+              settled = true;
+              resolve(v);
+            }, function (e) {
+              errors[i] = e;
+              remain -= 1;
+              if (remain === 0 && !settled) failAll();
+            });
+          });
+        });
+      });
+    }
+    if (!global.Promise.allSettled) {
+      def(global.Promise, 'allSettled', function (iterable) {
+        var items = Array.prototype.slice.call(iterable);
+        return global.Promise.all(items.map(function (p) {
+          return global.Promise.resolve(p).then(function (v) {
+            return { status: 'fulfilled', value: v };
+          }, function (e) {
+            return { status: 'rejected', reason: e };
+          });
+        }));
+      });
+    }
+    if (!Array.prototype.at) {
+      def(Array.prototype, 'at', function (index) {
+        var len = this.length >>> 0;
+        var k = Math.trunc(index) || 0;
+        if (k < 0) k += len;
+        if (k < 0 || k >= len) return undefined;
+        return this[k];
+      });
+    }
+    if (!String.prototype.replaceAll) {
+      def(String.prototype, 'replaceAll', function (search, replacement) {
+        var str = String(this);
+        if (search instanceof RegExp) {
+          if (!search.global) throw new TypeError('replaceAll must be called with a global RegExp');
+          return str.replace(search, replacement);
+        }
+        var needle = String(search);
+        if (needle === '') return str;
+        if (typeof replacement !== 'function') return str.split(needle).join(String(replacement));
+        var out = '';
+        var rest = str;
+        var idx;
+        while ((idx = rest.indexOf(needle)) !== -1) {
+          out += rest.slice(0, idx) + String(replacement(needle, idx, str));
+          rest = rest.slice(idx + needle.length);
+        }
+        return out + rest;
+      });
+    }
+    if (!Object.hasOwn) {
+      def(Object, 'hasOwn', function (obj, prop) { return Object.prototype.hasOwnProperty.call(obj, prop); });
+    }
+    if (!Object.fromEntries) {
+      def(Object, 'fromEntries', function (entries) {
+        var out = {};
+        Array.prototype.slice.call(entries).forEach(function (pair) { out[pair[0]] = pair[1]; });
+        return out;
+      });
+    }
+    if (!global.structuredClone) {
+      def(global, 'structuredClone', function (value) {
+        if (value === undefined) return undefined;
+        return JSON.parse(JSON.stringify(value));
+      });
+    }
+  })();
 
+  // ---------- 原生 HTTP 桥 ----------
+  // V3.0.2：宿主 carLxRequest 改为 asyncFunction（返回 Promise），
+  // 这样多个音源可以并发跑（每个调用是独立协程做 HTTP），且脚本里的 await/.then 能被驱动。
+  // 兼容同步返回 JSON 字符串的宿主（测试桩 / 旧实现）。
   function request(url, options, callback) {
     options = options || {};
     if (typeof callback !== 'function') callback = function () {};
@@ -208,28 +308,163 @@
       body: body == null ? '' : String(body),
       timeout: options.timeout || 15000,
     };
-    var data;
+
+    function handleData(data) {
+      if (!data || !data.ok) {
+        callback(new Error((data && data.error) || ('HTTP ' + ((data && data.statusCode) || 0))), null);
+        return;
+      }
+      var parsedBody = data.body;
+      if (data.body && /json/i.test(data.contentType || '')) {
+        try { parsedBody = JSON.parse(data.body); } catch (e) { /* 保留字符串 */ }
+      }
+      var response = {
+        statusCode: data.statusCode,
+        statusMessage: data.statusMessage || '',
+        headers: data.headers || {},
+        body: parsedBody,
+      };
+      callback(null, response, parsedBody);
+    }
+
+    function finish(raw) {
+      var data;
+      try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {
+        callback(new Error('原生桥返回非 JSON'), null);
+        return;
+      }
+      handleData(data);
+    }
+
+    var ret;
     try {
-      data = nativeRequest(payload);
+      ret = global.carLxRequest(JSON.stringify(payload));
     } catch (e) {
       callback(e, null);
       return;
     }
-    if (!data || !data.ok) {
-      callback(new Error((data && data.error) || ('HTTP ' + ((data && data.statusCode) || 0))), null);
-      return;
+    if (ret && typeof ret.then === 'function') {
+      ret.then(finish, function (e) {
+        callback(new Error((e && e.message) || String(e) || '原生桥失败'), null);
+      });
+    } else {
+      finish(ret);
     }
-    var parsedBody = data.body;
-    if (data.body && /json/i.test(data.contentType || '')) {
-      try { parsedBody = JSON.parse(data.body); } catch (e) { /* 保留字符串 */ }
+  }
+
+  // ---------- 调用某脚本的 request 处理器（与网页版 invokeRequest 同语义） ----------
+  function normalizeSearchList(raw) {
+    if (Array.isArray(raw)) return raw;
+    if (raw && typeof raw === 'object') {
+      var keys = ['list', 'data', 'result', 'songs', 'items'];
+      for (var i = 0; i < keys.length; i++) {
+        if (Array.isArray(raw[keys[i]])) return raw[keys[i]];
+      }
+      if (raw.data && typeof raw.data === 'object') {
+        for (var j = 0; j < keys.length; j++) {
+          if (Array.isArray(raw.data[keys[j]])) return raw.data[keys[j]];
+        }
+      }
     }
-    var response = {
-      statusCode: data.statusCode,
-      statusMessage: data.statusMessage || '',
-      headers: data.headers || {},
-      body: parsedBody,
-    };
-    callback(null, response, parsedBody);
+    return [];
+  }
+
+  function invokeRequest(scriptId, source, action, info) {
+    var handler = null;
+    for (var i = 0; i < requestHandlers.length; i++) {
+      if (requestHandlers[i].scriptId === scriptId) { handler = requestHandlers[i]; break; }
+    }
+    if (!handler) return Promise.reject(new Error('该音源未注册请求处理器'));
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      function done(err, result) {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err); else resolve(result);
+      }
+      try {
+        var ev = { source: source, action: action, info: info || {} };
+        if (handler.fn.length >= 2) {
+          handler.fn(ev, done);
+        } else {
+          var ret = handler.fn(ev);
+          if (ret && typeof ret.then === 'function') {
+            ret.then(function (r) { done(null, r); }, function (e) { done(e); });
+          } else {
+            done(null, ret);
+          }
+        }
+      } catch (e) {
+        done(e);
+      }
+    });
+  }
+
+  function invokeRequestJson(scriptId, source, action, infoJson) {
+    var info = {};
+    try { info = infoJson ? JSON.parse(infoJson) : {}; } catch (e) { info = {}; }
+    return invokeRequest(scriptId, source, action, info).then(function (r) {
+      return JSON.stringify({ ok: true, data: r === undefined ? null : r });
+    }, function (e) {
+      return JSON.stringify({ ok: false, error: String((e && e.message) || e) });
+    });
+  }
+
+  // 一次并发搜索多个音源；返回 JSON 数组 [{ key, ok, ms, list | error }]
+  function searchMany(sourcesJson, keyword, limit) {
+    var srcs = [];
+    try { srcs = JSON.parse(sourcesJson) || []; } catch (e) { srcs = []; }
+    var lim = limit || 25;
+    var tasks = srcs.map(function (s) {
+      var actions = s.actions || [];
+      var action = actions.indexOf('search') >= 0 ? 'search' : 'musicSearch';
+      var info = { keyword: keyword, text: keyword, key: keyword, search: keyword, page: 1, limit: lim, type: 'music' };
+      var t0 = Date.now();
+      return invokeRequest(s.scriptId, s.platform, action, info).then(function (raw) {
+        return { key: s.key, ok: true, ms: Date.now() - t0, list: normalizeSearchList(raw) };
+      }, function (e) {
+        return { key: s.key, ok: false, ms: Date.now() - t0, error: String((e && e.message) || e) };
+      });
+    });
+    return Promise.all(tasks).then(function (res) { return JSON.stringify(res); });
+  }
+
+  // 宿主（Kotlin）两步取值：先 beginXxx 启动异步任务，evaluate 结束时 dokar 会等所有异步 job 落地，
+  // 再取 takeResult() 拿结果（JSON 字符串）。
+  function beginSearch(sourcesJson, keyword, limit) {
+    global.__carLxResult = null;
+    global.__carLxErr = null;
+    searchMany(sourcesJson, keyword, limit).then(function (r) {
+      global.__carLxResult = r;
+    }, function (e) {
+      global.__carLxErr = String((e && e.message) || e);
+    });
+    return true;
+  }
+
+  function beginInvoke(scriptId, source, action, infoJson) {
+    global.__carLxResult = null;
+    global.__carLxErr = null;
+    invokeRequestJson(scriptId, source, action, infoJson).then(function (r) {
+      global.__carLxResult = r;
+    }, function (e) {
+      global.__carLxErr = String((e && e.message) || e);
+    });
+    return true;
+  }
+
+  function takeResult() {
+    if (global.__carLxResult != null) {
+      var r = global.__carLxResult;
+      global.__carLxResult = null;
+      return r;
+    }
+    if (global.__carLxErr != null) {
+      var e = global.__carLxErr;
+      global.__carLxErr = null;
+      return JSON.stringify({ ok: false, error: e });
+    }
+    return JSON.stringify({ ok: false, error: '无结果（异步任务未完成）' });
   }
 
   // ---------- 工具：脚本元信息 / lx 实例 ----------
@@ -416,6 +651,14 @@
     runTimers: runTimers,
     getSourceList: function () { return sourceList.slice(); },
     getRequestHandlers: function () { return requestHandlers.slice(); },
+    // V3.0.2：搜索 / 取链
+    invokeRequest: invokeRequest,
+    invokeRequestJson: invokeRequestJson,
+    searchMany: searchMany,
+    normalizeSearchList: normalizeSearchList,
+    beginSearch: beginSearch,
+    beginInvoke: beginInvoke,
+    takeResult: takeResult,
   };
   global.LX = global.__LX_API__;
 })(globalThis);
