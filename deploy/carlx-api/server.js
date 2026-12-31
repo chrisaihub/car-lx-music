@@ -22,6 +22,17 @@
  *      /CarLXMusic-android.apk 共用 handleApk，Range / HEAD / 404 语义一致）。
  *      此前 router 是固定白名单，清单 mirrors[0] 的带版本号地址会 404，
  *      自动更新只能降级到别名镜像。
+ *
+ * v3.0.3（服务端侧）变更 —— 统一后台 + 多端数据同步：
+ *   1. 新增 POST/GET /api/sync/v2 —— 条目级 Last-Write-Wins 同步（favorites / playlists /
+ *      history / settings 四个集合），按 rev 增量拉取（since），支持删除墓碑；旧 /api/sync 保留不动。
+ *   2. 新增 GET/PUT/DELETE /api/songlist、GET/POST/DELETE /api/history —— 歌单 / 播放历史的
+ *      REST 视图（与 sync/v2 同一份数据，方便其他端/脚本直接读写）。
+ *   3. 新增 POST/GET /api/music-url —— 服务端统一取链（按 id 或歌名+歌手，多源容错，
+ *      返回 /api/lx/audio 中继地址 + 直链）。
+ *   4. 数据目录支持 CARLX_DATA_DIR 覆盖（默认仍为 ./data），便于测试/迁移。
+ *   说明：PRD 第七节原计划另起 lx-music-sync-server(:9527)+Tunnel ingress；实际收口进 carlx-api
+ *   同一个 :1311 容器（已有 HTTPS/Tunnel/令牌），不新增端口与容器，多端接入同一套 /api/sync/v2。
  */
 const http = require('http');
 const fs = require('fs');
@@ -31,9 +42,11 @@ const crypto = require('crypto');
 const PORT = parseInt(process.env.PORT || '1311', 10);
 const TOKEN = process.env.CARLX_TOKEN || '';
 const ROOT = __dirname;
-const DATA = path.join(ROOT, 'data');
+// 数据目录默认 ./data（宿主机挂载到容器的 /app/data）；可用 CARLX_DATA_DIR 覆盖（测试/迁移）
+const DATA = process.env.CARLX_DATA_DIR ? path.resolve(process.env.CARLX_DATA_DIR) : path.join(ROOT, 'data');
 const DIAG_DIR = path.join(DATA, 'diag');
 const SYNC_FILE = path.join(DATA, 'sync.json');
+const SYNC2_FILE = path.join(DATA, 'sync-v2.json');
 const MANIFEST_FILE = path.join(DATA, 'app-update.json');
 const APK_FILE = path.join(DATA, 'CarLXMusic-android.apk');
 // 带版本号的安装包：仅放行 /CarLXMusic-v<数字.数字.数字>-android.apk，取 basename 防目录穿越
@@ -46,7 +59,7 @@ for (const d of [DATA, DIAG_DIR]) {
 
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,X-Carlx-Token');
   res.setHeader('Access-Control-Max-Age', '86400');
 }
@@ -781,6 +794,336 @@ function handleSyncMeta(req, res, url) {
   catch (e) { return send(res, 200, { updatedAt: null }); }
 }
 
+// =====================================================================
+// 多端同步 v2（V3.0.3）：条目级 Last-Write-Wins，集合 favorites / playlists / history / settings
+//   数据文件 data/sync-v2.json：
+//     { rev, updatedAt, items: { <col>: { <key>: { value, updatedAt, deleted, device, rev } } } }
+//   - 每条目独立时间戳 updatedAt（毫秒）；服务端合并时「新者胜，相等保留已有」，删除写墓碑（deleted=true）
+//   - rev 全局单调递增：客户端带 since=上次 rev 增量拉取（含自己刚推的，用于确认）
+//   - 客户端（Android）本地 SQLite 同构存储，离线可读可写，联网后 POST items + since 一次完成推拉
+// =====================================================================
+const SYNC_COLS = ['favorites', 'playlists', 'history', 'settings'];
+const SYNC2 = { rev: 0, updatedAt: null, items: {} };
+const SYNC2_TOMBSTONE_MS = 30 * 24 * 3600 * 1000;
+const SYNC2_MAX_PUSH = 5000;
+const SYNC2_MAX_VALUE = 512 * 1024;
+
+function sync2Load() {
+  try {
+    const j = JSON.parse(fs.readFileSync(SYNC2_FILE, 'utf8'));
+    if (j && typeof j === 'object') {
+      SYNC2.rev = Number(j.rev) || 0;
+      SYNC2.updatedAt = j.updatedAt || null;
+      SYNC2.items = j.items && typeof j.items === 'object' ? j.items : {};
+    }
+  } catch (e) { /* 首次启动无文件 */ }
+  for (const col of SYNC_COLS) {
+    if (!SYNC2.items[col] || typeof SYNC2.items[col] !== 'object') SYNC2.items[col] = {};
+  }
+}
+
+function sync2Save() {
+  // 清理 30 天前的墓碑（rev 单调不回退）
+  const cut = Date.now() - SYNC2_TOMBSTONE_MS;
+  for (const col of SYNC_COLS) {
+    const bag = SYNC2.items[col];
+    for (const key of Object.keys(bag)) {
+      const it = bag[key];
+      if (it && it.deleted && it.updatedAt < cut) delete bag[key];
+    }
+  }
+  const tmp = SYNC2_FILE + '.tmp';
+  const out = JSON.stringify({ rev: SYNC2.rev, updatedAt: SYNC2.updatedAt, items: SYNC2.items });
+  fs.writeFileSync(tmp, out);
+  fs.renameSync(tmp, SYNC2_FILE);
+}
+
+/** 合并一批条目（LWW），返回实际生效条数 */
+function sync2Apply(list) {
+  let applied = 0;
+  for (const it of list || []) {
+    if (!it || typeof it !== 'object') continue;
+    const col = String(it.col || '');
+    if (SYNC_COLS.indexOf(col) < 0) continue;
+    const key = String(it.key == null ? '' : it.key).slice(0, 256);
+    if (!key) continue;
+    const tsNum = Number(it.updatedAt);
+    const updatedAt = isFinite(tsNum) && tsNum > 0 ? Math.floor(tsNum) : Date.now();
+    const deleted = !!it.deleted;
+    const device = String(it.device || '').slice(0, 64);
+    const bag = SYNC2.items[col];
+    const cur = bag[key];
+    if (cur && updatedAt <= cur.updatedAt) continue; // 旧于或等于现有：忽略（LWW）
+    let value = null;
+    if (!deleted) {
+      value = it.value === undefined ? null : it.value;
+      if (value !== null) {
+        let vs;
+        try { vs = JSON.stringify(value); } catch (e) { continue; }
+        if (vs.length > SYNC2_MAX_VALUE) continue;
+      }
+    }
+    SYNC2.rev += 1;
+    bag[key] = { value: value, updatedAt: updatedAt, deleted: deleted, device: device, rev: SYNC2.rev };
+    applied += 1;
+  }
+  if (applied > 0) {
+    SYNC2.updatedAt = new Date().toISOString();
+    sync2Save();
+  }
+  return applied;
+}
+
+function sync2Changes(since) {
+  const s = isFinite(Number(since)) ? Number(since) : 0;
+  const out = [];
+  for (const col of SYNC_COLS) {
+    const bag = SYNC2.items[col] || {};
+    for (const key of Object.keys(bag)) {
+      const it = bag[key];
+      if (it && it.rev > s) {
+        out.push({ col: col, key: key, value: it.value, updatedAt: it.updatedAt, deleted: it.deleted, device: it.device, rev: it.rev });
+      }
+    }
+  }
+  out.sort((a, b) => a.rev - b.rev);
+  return out;
+}
+
+function readJsonBody(req) {
+  return readBody(req).then((raw) => {
+    if (!raw) return {};
+    return JSON.parse(raw);
+  });
+}
+
+function handleSyncV2(req, res, url, method) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  if (method === 'GET') {
+    const since = Number(url.searchParams.get('since') || 0) || 0;
+    return send(res, 200, { ok: true, rev: SYNC2.rev, serverTime: Date.now(), changes: sync2Changes(since) });
+  }
+  if (method !== 'POST') return send(res, 405, { ok: false, error: 'method not allowed' });
+  readJsonBody(req).then((obj) => {
+    if (!obj || typeof obj !== 'object') return send(res, 400, { ok: false, error: 'JSON 对象无效' });
+    const device = String(obj.device || '').slice(0, 64);
+    const items = Array.isArray(obj.items) ? obj.items.slice(0, SYNC2_MAX_PUSH) : [];
+    if (device) for (const it of items) if (it && typeof it === 'object' && !it.device) it.device = device;
+    const since = Number(obj.since || 0) || 0;
+    const applied = sync2Apply(items);
+    if (applied > 0) {
+      console.log('[sync2] put device=' + (device || '-') + ' items=' + items.length + ' applied=' + applied
+        + ' rev=' + SYNC2.rev + ' since=' + since + ' changes=' + (SYNC2.rev > since ? 'yes' : 'no'));
+    }
+    return send(res, 200, {
+      ok: true, rev: SYNC2.rev, serverTime: Date.now(), applied: applied,
+      changes: sync2Changes(since),
+    });
+  }).catch((e) => send(res, 400, { ok: false, error: 'JSON 解析失败：' + (e && e.message || e) }));
+}
+
+/** 歌曲稳定键（客户端 favorites / history 的 key 与之一致） */
+function songKeyOf(s) {
+  if (!s || typeof s !== 'object') return '';
+  let pf = String(s.platform || s.source || '').toLowerCase();
+  if (pf === 'kw') pf = 'kuwo';
+  if (pf === 'wy') pf = 'netease';
+  if (!pf) pf = 'x';
+  const cands = [s.id, s.songId, s.songmid, s.hash, s.copyrightId];
+  for (let i = 0; i < cands.length; i++) {
+    const v = cands[i];
+    if (v === undefined || v === null) continue;
+    const t = String(v).trim();
+    if (t === '' || t === '0' || t === 'undefined' || t === 'null') continue;
+    return pf + '|' + t;
+  }
+  const norm = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ' ');
+  const fp = norm(s.name) + '|' + norm(s.singer) + '|' + norm(s.albumName || s.album);
+  return fp === '||' ? '' : pf + '|fp:' + fp;
+}
+
+// ---------- 歌单 REST（/api/songlist）与 sync/v2 共用 playlists 集合 ----------
+function liveValues(col) {
+  const bag = SYNC2.items[col] || {};
+  const out = [];
+  for (const key of Object.keys(bag)) {
+    const it = bag[key];
+    if (it && !it.deleted) out.push({ key: key, value: it.value, updatedAt: it.updatedAt });
+  }
+  return out;
+}
+
+function handleSonglist(req, res, url, method) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  const bag = SYNC2.items.playlists;
+  if (method === 'GET') {
+    const list = liveValues('playlists').map((x) => Object.assign({ id: x.key }, x.value || {}))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return send(res, 200, { ok: true, rev: SYNC2.rev, playlists: list });
+  }
+  const finish = (obj, fn) => {
+    const doWrite = (body) => {
+      try {
+        if (!body || typeof body !== 'object') return send(res, 400, { ok: false, error: 'JSON 对象无效' });
+        const device = String(body.device || 'rest').slice(0, 64);
+        let id = String(body.id || url.searchParams.get('id') || '').trim().slice(0, 96);
+        const cur = id ? bag[id] : null;
+        const existing = cur && !cur.deleted ? (cur.value || {}) : null;
+        if (method === 'DELETE') {
+          if (!id) return send(res, 400, { ok: false, error: 'missing id' });
+          const ts = Math.max(Date.now(), (cur ? cur.updatedAt : 0) + 1);
+          const n = sync2Apply([{ col: 'playlists', key: id, value: null, updatedAt: ts, deleted: true, device: device }]);
+          return send(res, 200, { ok: true, id: id, deleted: true, applied: n });
+        }
+        const name = String(body.name || (existing && existing.name) || '').trim().slice(0, 120);
+        if (!name) return send(res, 400, { ok: false, error: 'missing name' });
+        if (!id) id = 'pl-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex');
+        const songs = Array.isArray(body.songs) ? body.songs : (existing && Array.isArray(existing.songs) ? existing.songs : []);
+        const ts = Math.max(Date.now(), (cur ? cur.updatedAt : 0) + 1, Number(body.updatedAt) > 0 && Number(body.updatedAt) > (cur ? cur.updatedAt : 0) ? Number(body.updatedAt) : 0);
+        const value = {
+          id: id, name: name, songs: songs,
+          createdAt: (existing && existing.createdAt) || Number(body.createdAt) || ts,
+          updatedAt: ts,
+        };
+        const n = sync2Apply([{ col: 'playlists', key: id, value: value, updatedAt: ts, deleted: false, device: device }]);
+        return send(res, 200, { ok: true, id: id, updatedAt: ts, applied: n, playlist: value });
+      } catch (e) {
+        return send(res, 500, { ok: false, error: String((e && e.message) || e) });
+      }
+    };
+    readJsonBody(req).then(doWrite).catch((e) => send(res, 400, { ok: false, error: 'JSON 解析失败：' + (e && e.message || e) }));
+  };
+  if (method === 'POST' || method === 'PUT' || method === 'DELETE') return finish();
+  return send(res, 405, { ok: false, error: 'method not allowed' });
+}
+
+// ---------- 播放历史 REST（/api/history）与 sync/v2 共用 history 集合 ----------
+function handleHistory(req, res, url, method) {
+  if (!authed(req, url)) return send(res, 401, { ok: false, error: 'token 无效' });
+  const bag = SYNC2.items.history;
+  if (method === 'GET') {
+    const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '100', 10) || 100, 1), 500);
+    const items = liveValues('history').map((x) => Object.assign({ key: x.key, updatedAt: x.updatedAt }, x.value || {}))
+      .sort((a, b) => (Number(b.playedAt) || 0) - (Number(a.playedAt) || 0)).slice(0, limit);
+    return send(res, 200, { ok: true, rev: SYNC2.rev, items: items });
+  }
+  readJsonBody(req).then((body) => {
+    if (!body || typeof body !== 'object') return send(res, 400, { ok: false, error: 'JSON 对象无效' });
+    const device = String(body.device || 'rest').slice(0, 64);
+    if (method === 'DELETE') {
+      const key = String(body.key || url.searchParams.get('key') || '').trim().slice(0, 256);
+      if (!key) return send(res, 400, { ok: false, error: 'missing key' });
+      const cur = bag[key];
+      const ts = Math.max(Date.now(), (cur ? cur.updatedAt : 0) + 1);
+      const n = sync2Apply([{ col: 'history', key: key, value: null, updatedAt: ts, deleted: true, device: device }]);
+      return send(res, 200, { ok: true, key: key, deleted: true, applied: n });
+    }
+    if (method !== 'POST') return send(res, 405, { ok: false, error: 'method not allowed' });
+    const song = body.song && typeof body.song === 'object' ? body.song : null;
+    if (!song) return send(res, 400, { ok: false, error: 'missing song' });
+    const key = String(body.key || songKeyOf(song)).slice(0, 256);
+    if (!key) return send(res, 400, { ok: false, error: '无法生成歌曲键' });
+    const cur = bag[key];
+    const prev = cur && !cur.deleted ? (cur.value || {}) : null;
+    const now = Date.now();
+    const playedAt = Number(body.playedAt) > 0 ? Number(body.playedAt) : now;
+    const ts = Math.max(now, (cur ? cur.updatedAt : 0) + 1);
+    const value = { song: song, playedAt: playedAt, playCount: (prev && Number(prev.playCount) || 0) + 1 };
+    const n = sync2Apply([{ col: 'history', key: key, value: value, updatedAt: ts, deleted: false, device: device }]);
+    return send(res, 200, { ok: true, key: key, playedAt: playedAt, playCount: value.playCount, applied: n });
+  }).catch((e) => send(res, 400, { ok: false, error: 'JSON 解析失败：' + (e && e.message || e) }));
+}
+
+// ---------- 服务端统一取链（/api/music-url，V3.0.3） ----------
+// 用途：客户端直连取链（音源脚本）全失败时的服务端兜底；只做「按歌名+歌手严格匹配 → 同曲直链」，
+//       返回 /api/lx/audio 中继地址（车机只连自有域名）+ 直链。公开接口（与 /api/lx/* 一致）。
+function pickBestKuwo(list, name, singer) {
+  const nn = normName(name);
+  if (!nn) return null;
+  const singers = String(singer || '').split(/[\/,、&\s]+/).map((x) => normName(x)).filter((x) => x && x.length > 1);
+  let best = null;
+  let bestScore = 0;
+  for (const it of list || []) {
+    const cand = normName(it.name);
+    let score = 0;
+    if (cand === nn) score += 40;
+    else if (cand.indexOf(nn) >= 0 || nn.indexOf(cand) >= 0) score += 20;
+    else continue;
+    const cs = normName(it.singer);
+    let hit = false;
+    for (const s of singers) if (s && cs.indexOf(s) >= 0) { hit = true; break; }
+    if (hit) score += 35;
+    else if (singers.length) score -= 20;
+    if (score > bestScore) { bestScore = score; best = it; }
+  }
+  return bestScore >= 55 ? best : null;
+}
+
+function relayAudioPath(id, platform, name, singer) {
+  let q = '/api/lx/audio?id=' + encodeURIComponent(id) + '&platform=' + encodeURIComponent(platform);
+  if (name) q += '&name=' + encodeURIComponent(name);
+  if (singer) q += '&singer=' + encodeURIComponent(singer);
+  return q;
+}
+
+async function handleMusicUrl(req, res, url, method) {
+  let p = {
+    name: url.searchParams.get('name') || '',
+    singer: url.searchParams.get('singer') || '',
+    id: url.searchParams.get('id') || '',
+    platform: (url.searchParams.get('platform') || '').toLowerCase(),
+  };
+  if (method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (body && typeof body === 'object') {
+        if (body.name !== undefined) p.name = String(body.name || '');
+        if (body.singer !== undefined) p.singer = String(body.singer || '');
+        if (body.id !== undefined) p.id = String(body.id || '');
+        if (body.platform !== undefined) p.platform = String(body.platform || '').toLowerCase();
+      }
+    } catch (e) { return send(res, 400, { ok: false, error: 'JSON 解析失败' }); }
+  }
+  const name = String(p.name || '').trim().slice(0, 120);
+  const singer = String(p.singer || '').trim().slice(0, 120);
+  const id = String(p.id || '').trim().slice(0, 64);
+  let platform = p.platform;
+  if (platform === 'kw') platform = 'kuwo';
+  if (platform === 'wy') platform = 'netease';
+  if (!id && !name) return send(res, 400, { ok: false, error: 'missing name or id' });
+  const t0 = Date.now();
+  const budget = new Promise((resolve) => setTimeout(
+    () => resolve({ ok: false, error: '服务端取链超时（12s）', timeout: true }), 12000));
+  const work = (async () => {
+    let pick = null;
+    if (id && (platform === 'netease' || platform === 'kuwo')) pick = { id: id, platform: platform, matched: null };
+    if (!pick && name) {
+      const kw = (name + ' ' + singer).trim();
+      const [ne, kwRes] = await Promise.all([neteaseSearch(kw, 1, 10), kuwoSearch(kw, 1, 10)]);
+      const bestNe = ne.ok ? pickBestNetease(ne.list, name, singer) : null;
+      if (bestNe) pick = { id: bestNe.id, platform: 'netease', matched: bestNe };
+      else if (kwRes.ok) {
+        const bestKw = pickBestKuwo(kwRes.list, name, singer);
+        if (bestKw) pick = { id: bestKw.id, platform: 'kuwo', matched: bestKw };
+      }
+    }
+    if (!pick) return { ok: false, error: '未找到匹配歌曲（歌名+歌手严格匹配失败）' };
+    const m = pick.matched || {};
+    const r = await resolveAudioUrl(pick.id, pick.platform, { name: name || m.name || '', singer: singer || m.singer || '' });
+    if (!r.ok) return { ok: false, platform: pick.platform, id: pick.id, error: r.error || '取链失败' };
+    return {
+      ok: true, platform: pick.platform, id: pick.id,
+      matched: pick.matched ? { id: pick.matched.id, name: pick.matched.name, singer: pick.matched.singer, albumName: pick.matched.albumName || '' } : null,
+      direct: r.url,
+      relay: relayAudioPath(pick.id, pick.platform, name || m.name || '', singer || m.singer || ''),
+      via: r.via || '',
+    };
+  })();
+  const out = await Promise.race([work, budget]);
+  out.ms = Date.now() - t0;
+  return send(res, 200, out);
+}
+
 // ---------- 版本清单 ----------
 function handleManifest(req, res, url, method) {
   if (method === 'PUT') {
@@ -857,6 +1200,7 @@ const server = http.createServer((req, res) => {
       now: new Date().toISOString(),
       apk: fs.existsSync(APK_FILE) ? fs.statSync(APK_FILE).size : 0,
       lx: true,
+      sync2: true,
     });
   }
   if (p === '/api/diag' && m === 'POST') return handleDiagPost(req, res);
@@ -864,6 +1208,12 @@ const server = http.createServer((req, res) => {
   if (p === '/api/diag/get' && m === 'GET') return handleDiagGet(req, res, url);
   if (p === '/api/sync') return handleSync(req, res, url, m);
   if (p === '/api/sync/meta') return handleSyncMeta(req, res, url);
+  if (p === '/api/sync/v2') return handleSyncV2(req, res, url, m);
+  if (p === '/api/songlist') return handleSonglist(req, res, url, m);
+  if (p === '/api/history') return handleHistory(req, res, url, m);
+  if (p === '/api/music-url' && (m === 'GET' || m === 'POST')) {
+    return handleMusicUrl(req, res, url, m).catch((e) => send(res, 500, { ok: false, error: String(e && e.message || e) }));
+  }
   if (p === '/app-update.json') return handleManifest(req, res, url, m);
   if ((p === '/CarLXMusic-android.apk' || APK_VERSIONED_RE.test(p)) && (m === 'GET' || m === 'HEAD')) return handleApk(req, res, p);
 
@@ -891,6 +1241,7 @@ const server = http.createServer((req, res) => {
   return send(res, 404, { ok: false, error: 'not found', path: p });
 });
 
+sync2Load();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('carlx-api listening on ' + PORT + ' tokenSet=' + (!!TOKEN) + ' lx=on');
+  console.log('carlx-api listening on ' + PORT + ' tokenSet=' + (!!TOKEN) + ' lx=on sync2=on rev=' + SYNC2.rev);
 });

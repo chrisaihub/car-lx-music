@@ -23,11 +23,12 @@ AIGC:
 
 ---
 
-## 🆕 V3.0.2 原生版（技术路线 B：Kotlin + Compose + 内嵌 QuickJS）
+## 🆕 V3.0.3 原生版（技术路线 B：Kotlin + Compose + 内嵌 QuickJS + 树莓派统一后台）
 
 > 从 3.0.1 起，APK 不再走 WebView 壳，而是**原生 Android 工程**（目录 `android/`，Gradle 构建）；
 > 旧 `public/` 网页版继续保留为 Web 端（`https://carmusic.chrishub.top/`）。
 > **3.0.2**：音源引擎换为 dokar `quickjs-kt`（驱动 JS Promise 微任务），落地**多源并发搜索 + 取链 + Media3 原生播放**。
+> **3.0.3**：树莓派统一后台扩展 `carlx-api`（`/api/sync/v2` 条目级 LWW、`/api/songlist`、`/api/history`、`/api/music-url`），车机端 SQLite 离线缓存 + **收藏 / 歌单 / 播放历史 / 设置多端同步** + 「我的」页。
 
 | 项 | 说明 |
 |---|---|
@@ -36,11 +37,12 @@ AIGC:
 | 搜索（3.0.2） | 多源并发（每批 12 源）+ 后台智能测速排序（最快 3 源优选），第一波 0 结果自动扩全量；总截止 20s，`name\|singer` 去重，**增量上屏** |
 | 取链与播放（3.0.2） | 音质阶梯降级（选定 → 320k → 128k）、http 自动升 https、自建中继兜底、跨源回退；`media3-exoplayer` + `media3-session` 1.4.1 后台播放（通知 / 媒体键 / 音频焦点），每条候选地址真实试播 |
 | 在线自动更新 | 启动静默检查（4 个清单源取最高版本）→ 应用内下载（断点续传）→ SHA256 + 签名证书校验 → 自动拉起系统安装器；发现新版本默认自动下载并校验 |
-| 产物命名 | `CarLXMusic-v3.0.2-android.apk`（带版本号）+ `CarLXMusic-android.apk`（最新版别名）；CI Release 同时产出 `app-update.json`（真实 size/sha256） |
-| 版本号入口 | `android/gradle.properties`：`CARLX_VERSION_NAME=3.0.2` / `CARLX_VERSION_CODE=302` |
+| 多端同步（3.0.3） | 后台 `/api/sync/v2`（条目级 Last-Write-Wins、rev 增量、删除墓碑；集合 favorites/playlists/history/settings）+ `/api/songlist`、`/api/history`、`/api/music-url`；车机本地 SQLite 离线缓存，联网自动推拉；设置页填同步令牌（`X-Carlx-Token`）或构建期 `CARLX_SYNC_TOKEN` 注入 |
+| 产物命名 | `CarLXMusic-v3.0.3-android.apk`（带版本号）+ `CarLXMusic-android.apk`（最新版别名）；CI Release 同时产出 `app-update.json`（真实 size/sha256） |
+| 版本号入口 | `android/gradle.properties`：`CARLX_VERSION_NAME=3.0.3` / `CARLX_VERSION_CODE=303` |
 | 签名 | 同包名 `com.carlx.music` + 固定签名证书，可直接覆盖 3.0.0 及更早版本，不丢数据 |
 | 本地构建 | `./build-apk.sh`（需 JDK 17 + Android SDK platform-34 / build-tools 34；本地签名密钥库放 `android/signing/carlx-release.p12`） |
-| 测试 | `npm run test:native`（QuickJS WASM 跑真实音源脚本：46 脚本 / 208 来源）、`npm run test:native:search`（搜索/取链协议单测）、`npm run test:native:live`（真网联调，手跑）、`npm run test`（网页版 Playwright e2e） |
+| 测试 | `npm run test:native`（QuickJS WASM 跑真实音源脚本：46 脚本 / 208 来源）、`npm run test:native:search`（搜索/取链协议单测）、`npm run test:server`（carlx-api 同步/歌单/历史/取链接口回归）、`npm run test:native:live`（真网联调，手跑）、`npm run test`（网页版 Playwright e2e） |
 
 版本规划（V3.0.1 → V3.1.0 共 8 版，V3.1.0 前全部完成）见 `car-lx-music-PRD.md` 第七节。
 

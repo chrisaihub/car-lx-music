@@ -15,13 +15,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 enum class PlayPhase { IDLE, RESOLVING, BUFFERING, PLAYING, PAUSED, ERROR }
 
@@ -93,6 +97,23 @@ class AppState(private val app: Context) {
     private var pendingInstall by mutableStateOf(false)
     var autoDownload by mutableStateOf(prefs.getBoolean("auto_download", true))
 
+    // ---------------- 多端同步 / 收藏 / 歌单 / 历史（V3.0.3） ----------------
+    private var store: SyncStore? = null
+    private val deviceId: String = prefs.getString("device_id", "")?.takeIf { it.isNotEmpty() }
+        ?: ("android-" + UUID.randomUUID().toString().take(8)).also { prefs.edit().putString("device_id", it).apply() }
+    var syncBusy by mutableStateOf(false)
+    var syncStatus by mutableStateOf("尚未同步")
+    var syncDetail by mutableStateOf("")
+    var syncToken by mutableStateOf(prefs.getString("sync_token", "")?.takeIf { it.isNotEmpty() } ?: BuildConfig.SYNC_TOKEN)
+    var syncAuto by mutableStateOf(prefs.getBoolean("sync_auto", true))
+    val favorites = mutableStateListOf<FavoriteItem>()
+    val favoriteKeys = mutableStateListOf<String>()
+    val playlists = mutableStateListOf<PlaylistItem>()
+    val historyRows = mutableStateListOf<HistoryItem>()
+    var openedPlaylistId by mutableStateOf<String?>(null)
+    var addTarget by mutableStateOf<Song?>(null)
+    private var syncJob: Job? = null
+
     private val playback: PlaybackManager = PlaybackManager(app, object : PlaybackManager.Callback {
         override fun onState(state: Int, name: String) {
             ui {
@@ -143,9 +164,13 @@ class AppState(private val app: Context) {
     fun boot() {
         loadRank()
         log("启动 v${AppConfig.versionName}（versionCode ${AppConfig.versionCode}）· 原生版")
+        store = SyncStore(app)
+        loadLocalData()
         playback.connect()
         reloadSources(forceIndex = false)
         checkUpdate(silent = true)
+        startSyncLoop()
+        if (syncAuto) syncNow(manual = false)
     }
 
     // =====================================================================
@@ -496,6 +521,7 @@ class AppState(private val app: Context) {
                     }
                 }
                 log("播放成功【${c.label}】${song.name} · 时长 ${dur / 1000}s")
+                recordHistory(song)
                 return
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -503,6 +529,43 @@ class AppState(private val app: Context) {
                 val m = t.message ?: t.javaClass.simpleName
                 tried.add("【${c.label}】$m")
                 log("播放失败【${c.label}】$m")
+            }
+        }
+        // 候选全部失败 → 服务端统一取链兜底（/api/music-url：按歌名+歌手严格匹配 + 多源容错）
+        if (isActiveJob() && song.name.isNotEmpty() && song.name != "未知歌曲") {
+            ui { playStatus = "本地音源失败，正在尝试服务端取链…" }
+            val su = try {
+                SyncClient.musicUrl(
+                    AppConfig.relayBase, song.name,
+                    song.singer.takeIf { it != "未知歌手" } ?: "", song.songId(), song.platform(),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+            if (su != null && isActiveJob()) {
+                ui { playStatus = "服务端取链试听…" }
+                try {
+                    val dur = playback.loadAndPlay(su, 10_000)
+                    ui {
+                        playPhase = PlayPhase.PLAYING
+                        playSourceLabel = "服务端·${song.platform().ifEmpty { "auto" }}"
+                        durMs = dur
+                        playStatus = "原音源失败，已由服务端统一取链播放"
+                    }
+                    log("服务端取链播放成功：${song.name}")
+                    recordHistory(song)
+                    return
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    val m = t.message ?: t.javaClass.simpleName
+                    tried.add("【服务端取链】$m")
+                    log("服务端取链试播失败：$m")
+                }
+            } else if (su == null) {
+                log("服务端取链未命中：${song.name}")
             }
         }
         // 候选全部失败 → 跨源回退：换其他音源搜同名歌，再取链试播一次
@@ -520,6 +583,7 @@ class AppState(private val app: Context) {
                         playStatus = "原音源失败，已自动切换「${fb.sourceName}」播放"
                     }
                     log("跨源回退播放成功【${fb.candidate.label}】")
+                    recordHistory(song)
                     return
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -548,7 +612,9 @@ class AppState(private val app: Context) {
 
     /** 生成候选列表：直链（音质降级）→ 中继兜底 */
     private suspend fun buildPlan(song: Song): PlayPlan {
+        // 收藏/历史里恢复的歌 sourceKey（scriptId:platform）可能已变：按平台兜底找一个有取链能力的源
         val src = sources.find { it.key == song.sourceKey }
+            ?: sources.firstOrNull { it.platform.equals(song.platform(), true) && it.canFetchUrl() }
         val notes = ArrayList<String>()
         val cands = ArrayList<PlayCandidate>()
 
@@ -682,6 +748,334 @@ class AppState(private val app: Context) {
     }
 
     // =====================================================================
+    // 多端同步 / 收藏 / 歌单 / 历史（V3.0.3）
+    //   本地：SQLite（SyncStore）离线可读可写；变更置 dirty 后 1.2s 防抖推送
+    //   远端：POST /api/sync/v2（items + since → 服务端 LWW 合并 → 增量 changes）
+    //   时机：启动 / 本地变更防抖 / 回前台 / 每 20s 轮询 / 手动「立即同步」
+    // =====================================================================
+
+    private fun loadLocalData() {
+        val s = store ?: return
+        try {
+            val fav = ArrayList<FavoriteItem>()
+            val fk = ArrayList<String>()
+            for (it in s.listLive("favorites")) {
+                val o = it.valueJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() } ?: continue
+                fav.add(FavoriteItem(it.key, archiveToSong(o, "fav" + it.key.hashCode()), it.updatedAt))
+                fk.add(it.key)
+            }
+            val pls = ArrayList<PlaylistItem>()
+            for (it in s.listLive("playlists")) {
+                val o = it.valueJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() } ?: continue
+                val arr = o.optJSONArray("songs") ?: JSONArray()
+                val songs = ArrayList<Song>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { so -> songs.add(archiveToSong(so, "pl" + it.key.hashCode() + "_" + i)) }
+                }
+                pls.add(PlaylistItem(it.key, o.optString("name").ifEmpty { "未命名歌单" }, songs, it.updatedAt))
+            }
+            pls.sortByDescending { it.updatedAt }
+            val his = ArrayList<HistoryItem>()
+            for (it in s.listLive("history")) {
+                val o = it.valueJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() } ?: continue
+                val so = o.optJSONObject("song") ?: continue
+                his.add(HistoryItem(it.key, archiveToSong(so, "his" + it.key.hashCode()), o.optLong("playedAt", it.updatedAt), o.optInt("playCount", 1)))
+            }
+            his.sortByDescending { it.playedAt }
+            // 同步过来的设置项（仅当本地有该条目时生效）
+            var q2: String? = null
+            var ad2: Boolean? = null
+            for (it in s.listLive("settings")) {
+                val v = it.valueJson?.let { j -> runCatching { JSONTokener(j).nextValue() }.getOrNull() } ?: continue
+                when (it.key) {
+                    "quality" -> if (v is String && v.isNotEmpty()) q2 = v
+                    "auto_download" -> if (v is Boolean) ad2 = v
+                }
+            }
+            ui {
+                favorites.clear(); favorites.addAll(fav)
+                favoriteKeys.clear(); favoriteKeys.addAll(fk)
+                playlists.clear(); playlists.addAll(pls)
+                historyRows.clear(); historyRows.addAll(his)
+                q2?.let { qv ->
+                    if (qv != quality) {
+                        quality = qv
+                        prefs.edit().putString("quality", qv).apply()
+                    }
+                }
+                ad2?.let { av ->
+                    if (av != autoDownload) {
+                        autoDownload = av
+                        prefs.edit().putBoolean("auto_download", av).apply()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            log("读取本地数据失败：${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    private fun nextTs(col: String, key: String): Long {
+        val cur = store?.get(col, key)?.updatedAt ?: 0L
+        return maxOf(System.currentTimeMillis(), cur + 1)
+    }
+
+    fun isFavorite(song: Song): Boolean = favoriteKeys.contains(songKeyOf(song))
+
+    fun toggleFavorite(song: Song) {
+        val s = store ?: return
+        val key = songKeyOf(song)
+        if (key.isEmpty()) return
+        scope.launch {
+            val cur = s.get("favorites", key)
+            val wasFav = cur != null && !cur.deleted
+            val now = nextTs("favorites", key)
+            if (wasFav) s.putLocal("favorites", key, null, now, true)
+            else s.putLocal("favorites", key, song.archive().toString(), now, false)
+            loadLocalData()
+            log(if (wasFav) "取消收藏：${song.name}" else "已收藏：${song.name}")
+            scheduleSync()
+        }
+    }
+
+    fun playFavorite(item: FavoriteItem) {
+        val list = favorites.map { it.song }
+        val idx = list.indexOfFirst { it.uid == item.song.uid }.coerceAtLeast(0)
+        playAt(idx, list)
+    }
+
+    fun playHistoryItem(item: HistoryItem) {
+        val list = historyRows.map { it.song }
+        val idx = list.indexOfFirst { it.uid == item.song.uid }.coerceAtLeast(0)
+        playAt(idx, list)
+    }
+
+    fun playPlaylist(pl: PlaylistItem, index: Int = 0) {
+        if (pl.songs.isEmpty()) return
+        playAt(index.coerceIn(0, pl.songs.size - 1), pl.songs)
+    }
+
+    fun createPlaylist(name: String, withSong: Song? = null) {
+        val s = store ?: return
+        val clean = name.trim().ifEmpty { "我的歌单" }.take(40)
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val id = "pl-" + java.lang.Long.toString(now, 36) + "-" + Integer.toHexString((Math.random() * 0xFFFF).toInt())
+            val songs = JSONArray()
+            if (withSong != null) songs.put(withSong.archive())
+            val v = JSONObject().put("id", id).put("name", clean).put("songs", songs).put("createdAt", now).put("updatedAt", now)
+            s.putLocal("playlists", id, v.toString(), now, false)
+            loadLocalData()
+            log("新建歌单：$clean" + (if (withSong != null) "（含 ${withSong.name}）" else ""))
+            scheduleSync()
+        }
+    }
+
+    fun addToPlaylist(playlistId: String, song: Song) {
+        val s = store ?: return
+        scope.launch {
+            val cur = s.get("playlists", playlistId)?.takeIf { !it.deleted }?.valueJson
+                ?.let { j -> runCatching { JSONObject(j) }.getOrNull() } ?: return@launch
+            val arr = cur.optJSONArray("songs") ?: JSONArray()
+            val key = songKeyOf(song)
+            for (i in 0 until arr.length()) {
+                if (archiveKey(arr.optJSONObject(i) ?: continue) == key) {
+                    log("已在歌单「${cur.optString("name")}」中：${song.name}")
+                    return@launch
+                }
+            }
+            arr.put(song.archive())
+            val now = nextTs("playlists", playlistId)
+            cur.put("songs", arr).put("updatedAt", now)
+            s.putLocal("playlists", playlistId, cur.toString(), now, false)
+            loadLocalData()
+            log("已加入歌单「${cur.optString("name")}」：${song.name}")
+            scheduleSync()
+        }
+    }
+
+    fun removeFromPlaylist(playlistId: String, song: Song) {
+        val s = store ?: return
+        scope.launch {
+            val cur = s.get("playlists", playlistId)?.takeIf { !it.deleted }?.valueJson
+                ?.let { j -> runCatching { JSONObject(j) }.getOrNull() } ?: return@launch
+            val old = cur.optJSONArray("songs") ?: JSONArray()
+            val key = songKeyOf(song)
+            val arr = JSONArray()
+            for (i in 0 until old.length()) {
+                val o = old.optJSONObject(i) ?: continue
+                if (archiveKey(o) != key) arr.put(o)
+            }
+            val now = nextTs("playlists", playlistId)
+            cur.put("songs", arr).put("updatedAt", now)
+            s.putLocal("playlists", playlistId, cur.toString(), now, false)
+            loadLocalData()
+            log("已从歌单移除：${song.name}")
+            scheduleSync()
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        val s = store ?: return
+        scope.launch {
+            val cur = s.get("playlists", playlistId)?.takeIf { !it.deleted }?.valueJson
+                ?.let { j -> runCatching { JSONObject(j) }.getOrNull() }
+            val now = nextTs("playlists", playlistId)
+            s.putLocal("playlists", playlistId, null, now, true)
+            if (openedPlaylistId == playlistId) openedPlaylistId = null
+            loadLocalData()
+            log("已删除歌单：${cur?.optString("name") ?: playlistId}")
+            scheduleSync()
+        }
+    }
+
+    fun clearHistory() {
+        val s = store ?: return
+        scope.launch {
+            for (it in s.listLive("history")) {
+                val now = nextTs("history", it.key)
+                s.putLocal("history", it.key, null, now, true)
+            }
+            loadLocalData()
+            log("已清空播放历史")
+            scheduleSync()
+        }
+    }
+
+    /** 播放成功后记一笔历史（col=history，LWW + playCount 累加） */
+    private fun recordHistory(song: Song) {
+        val s = store ?: return
+        val key = songKeyOf(song)
+        if (key.isEmpty()) return
+        scope.launch {
+            val cur = s.get("history", key)
+            val prev = if (cur != null && !cur.deleted) cur.valueJson?.let { j -> runCatching { JSONObject(j) }.getOrNull() } else null
+            val now = nextTs("history", key)
+            val count = (prev?.optInt("playCount", 1) ?: 0) + 1
+            val v = JSONObject().put("song", song.archive()).put("playedAt", now).put("playCount", count)
+            s.putLocal("history", key, v.toString(), now, false)
+            loadLocalData()
+            scheduleSync()
+        }
+    }
+
+    // ---------------- 设置同步（quality / auto_download） ----------------
+
+    fun updateQuality(q: String) {
+        if (q == quality) return
+        quality = q
+        prefs.edit().putString("quality", q).apply()
+        log("音质切换为 $q")
+        syncSetting("quality", q)
+    }
+
+    fun cycleQuality() {
+        val list = listOf("320k", "128k", "flac")
+        val next = list[(list.indexOf(quality).coerceAtLeast(0) + 1) % list.size]
+        updateQuality(next)
+    }
+
+    private fun syncSetting(key: String, value: Any) {
+        val s = store ?: return
+        scope.launch {
+            val now = nextTs("settings", key)
+            val json = if (value is String) JSONObject.quote(value) else value.toString()
+            s.putLocal("settings", key, json, now, false)
+            scheduleSync()
+        }
+    }
+
+    fun updateSyncToken(v: String) {
+        syncToken = v
+        prefs.edit().putString("sync_token", v).apply()
+    }
+
+    fun updateSyncAuto(v: Boolean) {
+        syncAuto = v
+        prefs.edit().putBoolean("sync_auto", v).apply()
+        if (v) syncNow(manual = false)
+    }
+
+    // ---------------- 同步主流程 ----------------
+
+    private fun scheduleSync() {
+        if (!syncAuto) return
+        syncJob?.cancel()
+        syncJob = scope.launch {
+            delay(1200)
+            runSync(manual = false)
+        }
+    }
+
+    fun syncNow(manual: Boolean = false) {
+        if (syncBusy) return
+        scope.launch { runSync(manual) }
+    }
+
+    private fun startSyncLoop() {
+        scope.launch {
+            while (isActive) {
+                delay(20_000)
+                if (syncAuto && !syncBusy) {
+                    try {
+                        runSync(manual = false)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runSync(manual: Boolean) {
+        val s = store ?: return
+        if (syncBusy) return
+        ui {
+            syncBusy = true
+            if (manual) syncStatus = "正在同步…"
+        }
+        var status = ""
+        var detail = ""
+        try {
+            val since = s.getMeta("rev")?.toLongOrNull() ?: 0L
+            val dirty = s.listDirty(500)
+            val items = JSONArray()
+            for (it in dirty) items.put(SyncClient.itemToJson(it))
+            val res = SyncClient.sync(AppConfig.relayBase, syncToken, deviceId, since, items)
+            if (!res.ok) {
+                status = when (res.status) {
+                    401 -> "同步令牌无效或未配置（HTTP 401）"
+                    0 -> "网络不可用：已离线保存" + (if (dirty.isNotEmpty()) "（${dirty.size} 项待同步）" else "")
+                    else -> "同步失败：HTTP ${res.status} ${res.error}".trim()
+                }
+                detail = if (res.status == 401) "在设置页填写树莓派后台令牌（CARLX_TOKEN）" else res.error
+                if (manual) log("多端同步失败：$status")
+            } else {
+                for (it in dirty) s.clearDirty(it.col, it.key, it.updatedAt)
+                var applied = 0
+                for (c in res.changes) {
+                    if (s.applyRemote(c.col, c.key, c.valueJson, c.updatedAt, c.deleted)) applied++
+                }
+                s.setMeta("rev", res.rev.toString())
+                loadLocalData()
+                val pending = s.dirtyCount()
+                status = "已同步 · rev ${res.rev}" + (if (applied > 0) " · 拉取 $applied 项变更" else "") +
+                    (if (pending > 0) " · 还有 $pending 项待推" else "")
+                detail = "上次同步 " + SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) + " · 本机推送 ${dirty.size} 项"
+                if (manual || applied > 0) log("多端同步：$status")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            status = "同步异常：${t.message ?: t.javaClass.simpleName}"
+        }
+        ui {
+            syncBusy = false
+            syncStatus = status
+            syncDetail = detail
+        }
+    }
+
+    // =====================================================================
     // 更新（同 V3.0.1）
     // =====================================================================
 
@@ -727,6 +1121,7 @@ class AppState(private val app: Context) {
     fun updateAutoDownload(v: Boolean) {
         autoDownload = v
         prefs.edit().putBoolean("auto_download", v).apply()
+        syncSetting("auto_download", v)
     }
 
     fun startDownload(autoInstall: Boolean) {
@@ -791,14 +1186,22 @@ class AppState(private val app: Context) {
         }
         // 播放服务被系统回收后重连
         playback.connect()
+        // 回到前台补一次同步（离线期间另一端可能改过收藏）
+        if (syncAuto && !syncBusy) syncNow(manual = false)
     }
 
     fun shutdown() {
         playJob?.cancel()
+        syncJob?.cancel()
         scope.cancel()
         playback.release()
         engine?.close()
         engine = null
+        try {
+            store?.close()
+        } catch (_: Throwable) {
+        }
+        store = null
     }
 
     private fun fmtBytes(n: Long): String = when {

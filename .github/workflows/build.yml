@@ -69,6 +69,7 @@ jobs:
           npm ci --no-audit --no-fund
           timeout 180 npm run test:native
           timeout 120 npm run test:native:search
+          timeout 120 npm run test:server
 
       - name: Build APK (Gradle assembleRelease + 固定签名)
         run: bash build-apk.sh
@@ -111,12 +112,12 @@ jobs:
           body: |
             车载洛雪音乐 **v${{ env.APP_VERSION }}**（Android 5.0+，车机横屏）— 技术路线 B：**原生 Kotlin + Jetpack Compose + 内嵌 QuickJS**。
 
-            本版（V3.0.2 · 搜索 + 取链 + 原生播放）：
-            1. 音源引擎换为 dokar3/quickjs-kt：驱动 JS Promise 微任务 + 协程异步桥，修复音源脚本 `await lx.request()` / `.then()` 永不落地的问题；
-            2. 多源并发搜索 + 智能测速排序两波（启动后台测速取最快 3 源，0 结果自动扩全量，静默）+ 结果增量上屏；
-            3. 取链：音质自动降级（320k → 128k）、http 自动升级 https、自建中继 `/api/lx/audio` 兜底、跨源回退；
-            4. Media3 播放（ExoPlayer + MediaSession）：后台播放 / 媒体通知 / 媒体键 / 音频焦点，每条候选地址真实试播（READY 才算成功，失败自动换下一条）；
-            5. 车机横屏 UI：搜索页（大输入框 + 结果列表）+ 底部播放栏（上一曲/播放暂停/下一曲/进度/当前来源）+ 设置页（音源 / 在线更新 / 日志）；
+            本版（V3.0.3 · 树莓派统一后台 + 多端数据同步）：
+            1. 统一后台接口（carlx-api 同端口 :1311，不新增容器）：`/api/sync/v2` 条目级 Last-Write-Wins 同步（收藏 / 歌单 / 播放历史 / 设置四集合，rev 增量拉取 + 删除墓碑）、`/api/songlist`、`/api/history`、`/api/music-url`（服务端统一取链兜底）；
+            2. 车机端本地 SQLite 离线缓存（收藏 / 歌单 / 历史 / 设置），离线可读可改；联网后自动推拉合并（启动 / 变更防抖 / 回前台 / 每 20s 轮询 / 手动「立即同步」）；
+            3. 新增「我的」页：收藏（搜索页 ♡ 一键收藏）、歌单（新建 / 加入 / 移除 / 删除 / 播放全部）、播放历史（成功播放自动记录，多次播放累加次数，可清空）；
+            4. 取链新增服务端兜底：本地音源与中继都失败时请求 `/api/music-url`（按歌名+歌手严格匹配 + 多源容错），收藏/历史里的歌也能直接播；
+            5. 设置页新增「多端同步」卡片：同步状态、同步令牌（X-Carlx-Token）、立即同步、自动同步开关、音质切换；音质 / 自动下载会随设置同步到其他端；
             6. 安装包带版本号：`CarLXMusic-v${{ env.APP_VERSION }}-android.apk`；`app-update.json` 随 Release 产出（含真实 size/sha256），应用内在线自动更新继续可用。
 
             签名自 2.0.1 起固定，本次可直接覆盖安装，无需卸载。

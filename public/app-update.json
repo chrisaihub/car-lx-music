@@ -1,12 +1,12 @@
 {
-  "version": "3.0.2",
-  "versionCode": 302,
-  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.2/CarLXMusic-v3.0.2-android.apk",
+  "version": "3.0.3",
+  "versionCode": 303,
+  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.3/CarLXMusic-v3.0.3-android.apk",
   "mirrors": [
-    "https://carlx.chrishub.top/CarLXMusic-v3.0.2-android.apk",
+    "https://carlx.chrishub.top/CarLXMusic-v3.0.3-android.apk",
     "https://carlx.chrishub.top/CarLXMusic-android.apk"
   ],
   "size": 10434561,
   "sha256": "b78c1c08ea3d98119d8086c65220e94b96535d53ec7a8dcdda926ae41edc23f4",
-  "changelog": "v3.0.2（搜索 + 取链 + 原生播放）：① 音源引擎换为 dokar3/quickjs-kt（驱动 JS Promise 微任务 + 协程异步桥），修复脚本里 await/.then 不落地的问题；② 多源并发搜索 + 智能测速排序两波（优选最快 3 源，0 结果自动扩全量）+ 结果增量上屏；③ 取链：音质自动降级（320k→128k）、http 自动升级 https、自建中继兜底、跨源回退；④ Media3 播放（ExoPlayer + MediaSession 后台播放 / 通知 / 媒体键 / 音频焦点），每条候选地址真实试播；⑤ 车机横屏 UI：搜索页 + 结果列表 + 底部播放栏 + 设置页。"
+  "changelog": "v3.0.3（树莓派统一后台 + 多端数据同步）：① carlx-api 扩 /api/sync/v2（条目级 LWW、rev 增量、删除墓碑）、/api/songlist、/api/history、/api/music-url（服务端统一取链兜底）；② 车机本地 SQLite 离线缓存，收藏/歌单/播放历史/设置离线可读可改、联网自动推拉合并；③ 新增「我的」页：收藏 / 歌单 / 播放历史；④ 设置页「多端同步」卡片：同步状态、同步令牌、立即同步、自动同步开关、音质切换；⑤ 收藏/历史条目可直接播放（中继 / 服务端取链 / 跨源兜底）。"
 }

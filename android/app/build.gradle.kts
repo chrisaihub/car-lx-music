@@ -10,6 +10,10 @@ val carlxVersionCode: String = providers.gradleProperty("CARLX_VERSION_CODE").ge
 // 固定签名：优先 rootProject/signing/carlx-release.p12（CI 从 Secrets 解出，本地手放）
 // 与 3.0.0 及更早版本同一张证书 → 可直接覆盖安装（在线更新不断链）
 val releaseKeystore = rootProject.file("signing/carlx-release.p12")
+// V3.0.3：同步令牌（树莓派 carlx-api 的 CARLX_TOKEN）可在构建期经 gradle 属性 / 环境变量 CARLX_SYNC_TOKEN 注入；
+// 留空则 APK 不带令牌，由设置页「同步令牌」手填（不把密钥写进仓库）
+val carlxSyncToken: String = (providers.gradleProperty("CARLX_SYNC_TOKEN").orNull
+    ?: System.getenv("CARLX_SYNC_TOKEN") ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "com.carlx.music"
@@ -21,6 +25,7 @@ android {
         targetSdk = 34
         versionCode = carlxVersionCode.toInt()
         versionName = carlxVersionName
+        buildConfigField("String", "SYNC_TOKEN", "\"$carlxSyncToken\"")
     }
 
     signingConfigs {

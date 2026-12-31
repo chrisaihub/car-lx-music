@@ -13,6 +13,33 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-31] v3.0.3：树莓派统一后台 + 多端数据同步（收藏 / 歌单 / 历史 / 设置）
+
+**设计决策**：PRD 第七节原计划另起 `lx-music-sync-server(:9527)` + Tunnel ingress；实际收口进 **carlx-api 同一个 :1311 容器**（已有 HTTPS/Tunnel/令牌），不新增容器与端口、不改 cloudflared，多端统一走 `/api/sync/v2`（后续 iOS/其他端接入同一套接口）。记录为对 PRD 第五、七节的偏差。
+
+**① 服务端 `deploy/carlx-api/server.js`（v3.0.3 服务端侧）**
+- `POST/GET /api/sync/v2`：条目级 Last-Write-Wins 同步，四个集合 `favorites / playlists / history / settings`；条目结构 `{col,key,value,updatedAt,deleted,device,rev}`；`rev` 全局单调，客户端带 `since` 增量拉取；删除写墓碑（`deleted:true`，30 天后清理）；旧于/等于现有时间戳的写入忽略（相等保留已有，幂等重试安全）；单条 value ≤ 512KB、单次 ≤ 5000 条。
+- `GET/PUT/POST/DELETE /api/songlist`、`GET/POST/DELETE /api/history`：歌单 / 播放历史的 REST 视图，与 sync/v2 共用同一份数据（`songKeyOf` 规则：`platform|id`，缺 id 用 `platform|fp:name|singer|album`；`/api/history` POST 自动累加 `playCount`）。
+- `POST/GET /api/music-url`：服务端统一取链（按 `id+platform` 或 `name+singer` 严格匹配 → 同曲直链；返回 `/api/lx/audio?...` 中继地址 + `direct` + `via`，12s 预算，公开接口与 `/api/lx/*` 一致）。
+- 数据目录支持 `CARLX_DATA_DIR` 覆盖（默认仍 `./data`）；`/api/health` 增 `sync2:true`；旧 `/api/sync`（整包）保持兼容不动；数据落 `data/sync-v2.json`（原子写）。
+
+**② Android 车机端**
+- `SyncStore.kt`：本地 SQLite 离线缓存（`carlx_sync.db`，`items` 表与 sync/v2 同构 + `dirty` 脏标记、`meta` 表存 `rev` 游标）；选 Android 内置 `SQLiteOpenHelper`（未引入 Room/KSP，PRD 第三/五节「Room」记为偏差，schema 语义一致）。
+- `SyncClient.kt`：`POST /api/sync/v2` 推拉（`X-Carlx-Token` 鉴权，401 明确提示）、`POST /api/music-url` 服务端取链；`value` 以原始 JSON 类型放入，字符串值重新转义。
+- `AppState.kt`：收藏 / 歌单 / 历史 / 设置（`quality`、`auto_download`）本地即写即用 → 1.2s 防抖推送；启动、回前台、每 20s 轮询、设置页「立即同步」；成功后清 dirty（仅 updatedAt 未变的）、按 LWW 应用服务端增量并刷新状态；离线时保持本地可用，状态提示「已离线保存（N 项待同步）」；同步令牌支持构建期 `CARLX_SYNC_TOKEN`（gradle 属性/环境变量 → `BuildConfig.SYNC_TOKEN`）或设置页手填（SharedPreferences）。
+- 播放增强：取链顺序变为 直链（音质降级）→ 中继 → **服务端 `/api/music-url`** → 跨源回退；收藏/历史里的歌可回放（`sourceKey` 失效时按平台找可用源；`Song.archive()`/`archiveToSong()` 归档结构）；播放成功自动写历史（`playCount` 累加）。
+- UI（`MainActivity.kt`）：三 Tab「搜索 / 我的 / 设置」；搜索行新增 `♡/♥` 收藏与 `＋` 加入歌单（弹窗选歌单或新建并加入）；「我的」含 收藏 / 歌单（新建、进入、播放全部、移除单曲、删除）/ 历史（次数与时间、清空）；设置页新增「多端同步」卡片（状态、令牌、立即同步、自动同步开关、音质切换 320k/128k/flac）。
+- 权限 / 依赖无新增；版本号 `3.0.3` / `303`。
+
+**③ 测试**
+- 新增 `npm run test:server`（`test/carlx-server.mjs`，真实起 server.js 子进程 + 临时数据目录）：鉴权 401、A 推 B 拉可见、墓碑增量、陈旧写忽略、LWW 冲突（新者胜）、非法条目过滤、`/api/songlist` CRUD 与 sync/v2 同源、`/api/history` 累加与同源、旧 `/api/sync` 兼容、`/api/music-url` 协议、重启持久化；CI 在 `assembleRelease` 前加跑 `timeout 120 npm run test:server`。
+- 回归：`test:native`、`test:native:search`、`npm run test`（网页 e2e 6/0）全部通过；本地 `assembleDebug` 编译通过。
+
+**④ 发布**
+- 产物 `CarLXMusic-v3.0.3-android.apk` + 别名 `CarLXMusic-android.apk` + `app-update.json`（真实 size/sha256）；树莓派侧需 Marvis 按 `车机音乐-v3.0.3-树莓派部署交接-MARVIS.md`：替换 `server.js`（备份 + `node --check` + 重启）、上传 3 个文件、提供同步令牌（`CARLX_TOKEN`）。
+- 已知前置：树莓派 carlx-api 设了 `CARLX_TOKEN`（sync/v2 等接口 401 保护），车机需在「设置 → 多端同步」填入同一令牌才能同步；或后续在仓库 Secrets 加 `CARLX_SYNC_TOKEN` 由 CI 注入构建。
+
+
 ## [2026-12-31] v3.0.2：搜索 + 取链 + 原生播放（QuickJS 换引擎 + 多源并发 + Media3）
 
 **核心修复**：`quickjs-android 1.4.6` 执行 `JS_Eval` 后不驱动 JS Promise 微任务（JNI 源码确认不调 `JS_ExecutePendingJob`），音源脚本里 `await lx.request(...)` / `.then(...)` 永不落地，V3.0.1 原生版无法搜索/取链。本版换引擎为 **`io.github.dokar3:quickjs-kt-android:1.0.0-alpha13`**（Kotlin 2.0.0 编译，与工程 Kotlin 2.0.21 兼容），其 `evaluate` 内部自动 `awaitAsyncJobs()` 驱动微任务、`asyncFunction` 桥接协程，并支持中断。
