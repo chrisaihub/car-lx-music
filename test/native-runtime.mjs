@@ -18,6 +18,13 @@ const HANG_NAMES = [
   'aya音源v1.0.2（QQ无下载）.js', 'aya音源v1.0.2（QQ无法下载）.js', '聚合API接口2.0.js',
 ];
 
+// 注意：quickjs-emscripten（WASM）在 Linux CI 上直接 process.exit() 会卡住不退出（实测挂 15 分钟），
+// 改用 Node 内部 process.reallyExit() 做硬退出（跳过 exit 钩子/finalizer，POSIX 管道 stdout 为同步写，不丢输出）。
+function exitNow(code) {
+  if (typeof process.reallyExit === 'function') process.reallyExit(code);
+  process.exit(code);
+}
+
 const quickjs = await getQuickJS();
 const runtime = quickjs.newRuntime();
 runtime.setMemoryLimit(512 * 1024 * 1024);
@@ -103,8 +110,8 @@ try {
   const ok = stat.sources >= 150 && stat.registeredScripts >= 30;
   console.log(ok ? 'PASS: 原生沙箱可用' : 'FAIL: 可用来源/注册脚本数低于阈值');
   // 直接退出：quickjs-emscripten 的 wasm 版在还有引用未释放时 dispose 会断言失败，不影响结果
-  process.exit(ok ? 0 : 1);
+  exitNow(ok ? 0 : 1);
 } catch (e) {
   console.error('native-runtime test error:', e);
-  process.exit(2);
+  exitNow(2);
 }

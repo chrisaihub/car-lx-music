@@ -14,6 +14,12 @@ import { getQuickJS } from 'quickjs-emscripten';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = join(ROOT, 'android/app/src/main/assets/js');
 
+// 同 native-runtime.mjs：Linux CI 上 quickjs-emscripten 调 process.exit() 会挂住，硬退出规避
+function exitNow(code) {
+  if (typeof process.reallyExit === 'function') process.reallyExit(code);
+  process.exit(code);
+}
+
 const quickjs = await getQuickJS();
 const runtime = quickjs.newRuntime();
 runtime.setMemoryLimit(256 * 1024 * 1024);
@@ -188,8 +194,8 @@ try {
   check('请求走了原生桥', requests.length >= 2, `requests=${requests.length}`);
   console.log(`\n原生日志 ${logs.length} 条`);
   console.log(failed === 0 ? '\nPASS: 原生搜索/取链协议测试全部通过' : `\nFAIL: ${failed} 项未通过`);
-  process.exit(failed === 0 ? 0 : 1);
+  exitNow(failed === 0 ? 0 : 1);
 } catch (e) {
   console.error('native-search test error:', e);
-  process.exit(2);
+  exitNow(2);
 }

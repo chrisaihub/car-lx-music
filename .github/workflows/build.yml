@@ -67,8 +67,8 @@ jobs:
       - name: Native sandbox & search protocol tests (quickjs-emscripten)
         run: |
           npm ci --no-audit --no-fund
-          npm run test:native
-          npm run test:native:search
+          timeout 180 npm run test:native
+          timeout 120 npm run test:native:search
 
       - name: Build APK (Gradle assembleRelease + 固定签名)
         run: bash build-apk.sh

@@ -13,6 +13,54 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-31] v3.0.2：搜索 + 取链 + 原生播放（QuickJS 换引擎 + 多源并发 + Media3）
+
+**核心修复**：`quickjs-android 1.4.6` 执行 `JS_Eval` 后不驱动 JS Promise 微任务（JNI 源码确认不调 `JS_ExecutePendingJob`），音源脚本里 `await lx.request(...)` / `.then(...)` 永不落地，V3.0.1 原生版无法搜索/取链。本版换引擎为 **`io.github.dokar3:quickjs-kt-android:1.0.0-alpha13`**（Kotlin 2.0.0 编译，与工程 Kotlin 2.0.21 兼容），其 `evaluate` 内部自动 `awaitAsyncJobs()` 驱动微任务、`asyncFunction` 桥接协程，并支持中断。
+
+**① 原生音源引擎升级（`SourceEngine.kt` + `assets/js/native-lx-runtime.js`）**
+- `QuickJs.create(Dispatchers.IO)`，`memoryLimit=512MB` / `maxStackSize=2MB`；`carLxRequest` 改为 `asyncFunction`（原生侧 IO 协程并发 HTTP，JS 同步/`Promise` 两种接法都兼容）；
+- JS 侧新增宿主协议：`__LX_API__.searchMany`（`Promise.all` 并发调各源 handler，兼容回调式 / 返回值式 / Promise 式）、`beginSearch` / `beginInvoke` / `takeResult`（Kotlin 侧 `evaluate` 返回即异步已落地，再取 `__carLxResult`）；
+- 补齐 ES 垫片：`AggregateError`、`Promise.any`、`Promise.allSettled`、`Array.at`、`String.replaceAll`、`Object.hasOwn`、`Object.fromEntries`、`structuredClone`；
+- 结果归一化 `normalizeSearchList` 兼容 `{list}` / `{data:{list}}` / 数组 / 数字时长（秒）等格式；
+- 保留死循环防护（黑名单 + 内容特征预跳过）。
+
+**② 多源并发搜索 + 智能测速（`AppState.kt`）**
+- 加载完成后后台静默 `runSpeedTest()`：全可搜索源搜「晴天」limit=3，按耗时排序缓存 `src_rank`（SharedPreferences），取最快 3 源为优选；
+- 搜索两波：第一波 = 自建源 + 优选源（无测速记录时全部源按批跑，满 12 条即止）；第一波 0 结果 → 第二波其余全部源；`SEARCH_BATCH=12` 并发、总截止 20s、`name|singer` 去重、增量上屏；
+- 状态行实时反馈：找到 N 条 · M 个源命中 / 未找到（附错误）/ 搜索超时。
+
+**③ 取链与播放兜底**
+- `buildPlan(song)`：直链（选定音质 → 320k → 128k 阶梯降级，http 自动升 https，降级标记）+ 自建中继兜底（`https://carlx.chrishub.top/api/lx/audio?...`，仅 kuwo/netease 且有 id）；
+- `resolveAndPlay` 逐条候选经 Media3 **真实试播**（`loadAndPlay`：就绪返回时长 / `onPlayerError` 中文分类，10s 超时）；
+- 全部候选失败 → `crossSource(song)`：按测速榜取前 6 个其他源搜同名同歌手再取链回退。
+
+**④ Media3 原生播放（`PlaybackService.kt` + `PlaybackManager.kt`）**
+- `media3-exoplayer` + `media3-session` 1.4.1；`PlaybackService : MediaSessionService` 前台服务（`mediaPlayback` 类型），通知栏 / 锁屏 / 媒体键可控；
+- 音频焦点（USAGE_MEDIA / CONTENT_TYPE_MUSIC）、耳机拔出（becoming noisy）自动暂停、`onTaskRemoved` 无播放时 `stopSelf`；
+- `PlaybackManager` 经 `MediaController` 连接，500ms 进度回调，`describe(PlaybackException)` 分四类中文错误。
+
+**⑤ 车机 UI（`MainActivity.kt`）**
+- 两 Tab：搜索页（搜索框 + 状态行 + 结果 `LazyColumn`，播放中高亮/♫‖ 标记/来源/时长）+ 设置页（可搜索来源数、更新、日志）；
+- 底部播放栏：标题 / 歌手·来源 / 状态、⏮ ▶❚❚ ⏭、进度条 + 时间 + 实际播放来源标签；
+- 权限：`POST_NOTIFICATIONS`（API 33+ 运行时申请）、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PLAYBACK`、`WAKE_LOCK`。
+
+**⑥ 版本与发布**
+- `android/gradle.properties`：`CARLX_VERSION_NAME=3.0.2` / `CARLX_VERSION_CODE=302`；`package.json` version 3.0.2；
+- 新增测试脚本 `npm run test:native:search`（协议单测）与 `npm run test:native:live`（真网联调），CI 在 `assembleRelease` 前跑 `test:native` + `test:native:search`；
+- 产物不变：`CarLXMusic-v3.0.2-android.apk` + `CarLXMusic-android.apk`（别名）+ `app-update.json`（真实 size/sha256）；本版需 Marvis 执行交接单第十节补丁（放行带版本号 APK 路由）后镜像才 200。
+
+**⑦ 验证**
+- `npm run test:native:search`：PASS（async handler 命中、回调式 handler、无 handler 明确报错、`musicUrl` 320k/128k、不支持 action 拒绝、`normalizeSearchList` 兼容多种结构）；
+- `npm run test:native`：PASS（46 脚本加载成功 45、注册 40、**208 源**、失败 1）；
+- `npm run test:native:live`（真网，含 46 个真实脚本）：搜「晴天」命中 6 个可搜索源（酷我 5 条 / 溯音酷我 3 条 / 汽水 25 条等）；取链得 `http://kw-er.kuwo.cn/...`（`audio/ogg`，`Range` 请求 206）；
+- 本地 Gradle `assembleDebug` 编译通过（13,475,443 B）。
+
+**已知偏差 / 下一步**
+- `quickjs-kt alpha13` 虽支持 interrupt，但此版本 API 未暴露 `evaluationTimeout`，仍用预过滤 + 黑名单兜底（PRD 中「无中断」偏差未变）；
+- 树莓派第十节补丁（放行 `CarLXMusic-vX.Y.Z-android.apk`）待 Marvis 执行；Cloudflare Tunnel SSH 排在 V3.0.2 之后；
+- 下一版 V3.0.3：树莓派统一后台 + 同步。
+
+
 ## [2026-12-31] v3.0.1：原生 APK 底座（Kotlin + Compose + QuickJS）+ 在线自动更新 + 版本化安装包
 
 **技术路线切换**：按用户决策采用 **方案 B（原生 Kotlin 重写 + 内嵌 QuickJS 跑音源脚本）**，从 WebView 壳切到原生工程（`android/` 改为 Gradle 工程，包名仍 `com.carlx.music`，固定签名不变，可直接覆盖 3.0.0 及更早版本）。
