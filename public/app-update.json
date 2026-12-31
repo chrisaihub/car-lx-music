@@ -1,8 +1,12 @@
 {
-  "version": "3.0.0",
-  "versionCode": 300,
-  "apkUrl": "https://carlx.chrishub.top/CarLXMusic-android.apk",
+  "version": "3.0.1",
+  "versionCode": 301,
+  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.1/CarLXMusic-v3.0.1-android.apk",
+  "mirrors": [
+    "https://carlx.chrishub.top/CarLXMusic-v3.0.1-android.apk",
+    "https://carlx.chrishub.top/CarLXMusic-android.apk"
+  ],
   "size": 0,
   "sha256": "",
-  "changelog": "v3.0.0（整合 2.0.14/2.0.15 全部修复）：① 恢复被合并覆盖的丢失功能——智能测速排序（搜索先快后全，第一波只打最快的 3 个源，无结果自动扩全量）、跨源回退取链（本源取链失败自动换源搜同一首）、音质自动降级（选定→320k→128k）、接口失效源默认关闭、播放诊断、深度诊断（全源并行实测）+「复制/导出/上报」；② APK 恢复「在线优先加载」：打开即拉线上最新版，无需重装；加载失败先探活重试 2 次，真断网才切内置兜底并在顶部挂「离线模式」横幅，不再静默退回旧版；③ 版本号 3.0.0（versionCode 300）；④ 令牌在页面每次加载完成后自动重新注入（NativeBridge.getToken 兜底）。"
+  "changelog": "v3.0.1（原生底座 + 在线自动更新 · 技术路线 B 开工）：① 全新原生工程：Kotlin + Jetpack Compose 车机横屏界面，不再是 WebView 壳；② QuickJS 沙箱跑洛雪音源脚本：拉取 /api/sources 清单 + 本地缓存，10 个会死循环的混淆/自毁脚本黑名单跳过，实测 208 个来源可用；③ 应用内在线自动更新：启动静默检查、多清单取最高版本、应用内下载（断点续传）、SHA256 + 签名校验、拉起系统安装器；发现新版本默认自动下载并校验；④ 安装包带版本号：CarLXMusic-v3.0.1-android.apk；⑤ 同包名同签名，可直接覆盖 3.0.0 及更早版本。"
 }

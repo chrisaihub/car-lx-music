@@ -23,3 +23,10 @@ android/build-*/
 *.apk.new
 CarLXMusic-android-*.apk
 sources-bundle.js
+
+# V3.0.1 原生 Gradle 工程：本地配置与构建产物不入库
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+CarLXMusic-v*-android.apk

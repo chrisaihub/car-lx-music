@@ -1,6 +1,6 @@
 {
   "name": "car-lx-music",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "杞﹁绾ф礇闆煶涔愭挱鏀惧櫒 2.0锛堣溅杞藉ぇ灞忕増锛岃繍琛屾湡闆朵緷璧栵紱鑷缓鏈嶅姟鎵胯浇璇婃柇涓婃姤銆佸绔悓姝ャ€丄PK 鍦ㄧ嚎鏇存柊锛涢煶婧愯嚜鍔ㄦ祴閫燂級",
   "main": "server.js",
   "scripts": {
@@ -8,7 +8,8 @@
     "bundle": "node gen-sources-bundle.js public/sources public/sources-bundle.js",
     "verify:es": "node tools/verify-es5.js",
     "test": "bash test/run.sh",
-    "test:e2e": "node test/e2e.mjs"
+    "test:e2e": "node test/e2e.mjs",
+    "test:native": "node test/native-runtime.mjs"
   },
   "engines": {
     "node": ">=16"
@@ -16,7 +17,8 @@
   "devDependencies": {
     "acorn": "^8.14.0",
     "esbuild": "^0.28.2",
-    "playwright-core": "^1.66.1"
+    "playwright-core": "^1.66.1",
+    "quickjs-emscripten": "^0.29.0"
   },
   "license": "MIT",
   "private": true
