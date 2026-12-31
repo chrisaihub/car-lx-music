@@ -1,12 +1,12 @@
 {
-  "version": "3.0.3",
-  "versionCode": 303,
-  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.3/CarLXMusic-v3.0.3-android.apk",
+  "version": "3.0.4",
+  "versionCode": 304,
+  "apkUrl": "https://github.com/chrisaihub/car-lx-music/releases/download/v3.0.4/CarLXMusic-v3.0.4-android.apk",
   "mirrors": [
-    "https://carlx.chrishub.top/CarLXMusic-v3.0.3-android.apk",
+    "https://carlx.chrishub.top/CarLXMusic-v3.0.4-android.apk",
     "https://carlx.chrishub.top/CarLXMusic-android.apk"
   ],
-  "size": 10481552,
-  "sha256": "72f53ac9bd30fe7671a2dfedafda521796d5c5ddd081f276451c393baa890ce5",
-  "changelog": "v3.0.3（树莓派统一后台 + 多端数据同步）：① carlx-api 扩 /api/sync/v2（条目级 LWW、rev 增量、删除墓碑）、/api/songlist、/api/history、/api/music-url（服务端统一取链兜底）；② 车机本地 SQLite 离线缓存，收藏/歌单/播放历史/设置离线可读可改、联网自动推拉合并；③ 新增「我的」页：收藏 / 歌单 / 播放历史；④ 设置页「多端同步」卡片：同步状态、同步令牌、立即同步、自动同步开关、音质切换；⑤ 收藏/历史条目可直接播放（中继 / 服务端取链 / 跨源兜底）。"
+  "size": 0,
+  "sha256": "",
+  "changelog": "v3.0.4（诊断 / 黑名单 / 旧功能对齐）：① 五层网络自检（应用源站 / 自建服务 / 国内 / 国外 / 全源搜索并行实测），一键复制 / 上报树莓派后台；② 播放诊断：样本歌 → 取链 → 直连 vs 中继字节实测对比；③ 失效源黑名单 + 「接口失效」徽标（7 个已知失效脚本默认关闭，测速异常自动标记 6 小时复测）+ 音源脚本开关；④ 设置页「李杰秋专属」黄铜铭牌；⑤ 离线模式横幅、深色启动窗口、冷启动首帧计时；⑥ 对齐旧版：搜索历史、播放模式（列表循环 / 单曲循环 / 随机播放）。"
 }

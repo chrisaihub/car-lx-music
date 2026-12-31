@@ -13,6 +13,39 @@ AIGC:
 
 # CHANGELOG
 
+## [2026-12-31] v3.0.4：诊断 / 黑名单 / 旧功能对齐（原生版正式替代 WebView 壳）
+
+**① 诊断（`AppState.kt` 诊断段 + `Diagnostics.kt`）**
+- 五层网络自检 `deepNetDiag`：① 应用源站 `/api/sources` ② 音源 API/自建服务 `/api/health` ③ 国内通道 baidu ④ 国外通道 api.github.com ⑤ **全源并行搜索实测**（全部已启用可搜索音源，关键词「周杰伦」，每批 12 源 Promise.all，30s 总预算，逐源输出 ✅ n 首 / ⚠ 0 首 / ❌ 错误 + 耗时 + 汇总）+ ⑥ 音源加载统计 + 结论；头部带版本 / 设备 / Android / 冷启动首帧 / 在线离线。
+- 播放诊断 `playDiag`：优选音源并发搜「周杰伦」取真实样本歌 → 与点播同一套 `buildPlan` 取链 → `DiagSupport.probeAudio` 以 Range `bytes=0-2047` 实测直连 CDN vs 自有中继 `/api/lx/audio`（状态码 + Content-Type + 实际字节，不下载整首歌）→ 追加 `/api/music-url` 服务端统一取链实测 → 结论（直连/中继可用性判断）。
+- 设置页「网络与播放诊断」卡片：网络诊断 / 播放诊断 / 复制报告（ClipboardManager）/ 上报报告（`POST /api/diag` 公开免令牌，带 version/ua/loadStat/report，返回编号），结果区可滚动可选中。
+- 服务端复用既有 `/api/diag`（POST 公开，list/get 需令牌）；`test/carlx-server.mjs` 新增 4 条断言（POST 免令牌返回编号、list 无令牌 401、list 含刚上报记录、get 取回完整报告 + loadStat）。
+
+**② 失效源黑名单 / 「接口失效」徽标 / 音源开关（`SourcePolicy.kt` + `AppState.kt` + `MainActivity.kt`）**
+- `SourcePolicy`：静态黑名单 7 个（与 3.0.0 `KNOWN_BAD_SOURCES` 一致：非常刀 v5 / 西瓜聚合 / 全豆要 V4.1 / 裤佬 v3.0.0 / v3.1.0 / 杰翔 V2.3.0 ×2），脚本名归一（去 `.js`）匹配；动态失效标记 TTL 6 小时。
+- 后台测速排序 `runSpeedTest`：只测已启用可搜索源；报错或 0 结果的源写入 `src_auto_bad`（若全部源都失败则不标记，避免断网误伤）；成功则清除标记。
+- 搜索 / 跨源回退只使用「脚本启用 + 未动态失效」的来源；全部关闭/失效时回退全部来源并写日志；`recomputeSourcePolicy()` 生成 `badSources`（失效列表）与 `scriptRows`（按脚本聚合的开关列表）。
+- 设置页「音源开关与失效源」卡片：失效/关闭列表（脚本名 + 「接口失效」徽标 + 来源 + 「重新启用」）、「音源开关」弹窗（按脚本聚合开关，显示来源数/平台，静态黑名单脚本带徽标）；持久化 `src_auto_bad` / `src_force_on` / `src_force_off`。
+
+**③ 专属铭牌（F12）**
+- 设置页 `NameplateCard`：黄铜渐变铭牌「李杰秋专属 / 纯 DIY 定制 · 独一无二 · 仅此一台 / NO. LSJQ-2026-1215 · HANDCRAFTED EDITION」。
+
+**④ 离线态不白屏 / 冷启动（F1）**
+- `offline` 状态：ConnectivityManager（API 23+ NetworkCapabilities，21-22 activeNetworkInfo）在启动、回前台、20s 同步循环、音源加载失败时刷新；顶栏下方「⚠ 离线模式」横幅；离线时跳过测速并提示使用本地缓存；音源索引走 12h 本地缓存，离线状态文案区分。
+- 新增 `res/values/styles.xml` `Theme.CarLx`：深色 `#0E1116` 启动窗口背景（Manifest 切换），避免首帧前白屏闪烁。
+- 冷启动：`loadLocalData()` 移入后台协程（不阻塞首帧）；`markFirstFrame()` 首帧渲染回调记录耗时写日志（>3s 警告）并进入诊断环境信息。
+
+**⑤ 对齐 V3.0.0 旧功能**
+- 搜索历史：最多 20 条（prefs `search_history`），搜索页空结果时显示可横向滚动芯片，点击复搜、单条 ✕ 删除、一键清空。
+- 播放模式：列表循环 / 单曲循环 / 随机播放（`PlayMode`，底部播放栏「循/单/随」按钮切换 + 当前模式标签）；播完按模式续播 / 重播 / 随机（随机不重复当前首）。
+- 原生版自 3.0.1 起已替代 WebView 壳；本版补齐诊断 / 黑名单 / 铭牌 / 搜索历史 / 播放模式后功能对齐 V3.0.0（歌词 / 榜单 / 定位按计划在 V3.0.6）。
+
+**⑥ 版本与发布**
+- `android/gradle.properties`：3.0.4 / 304；`package.json` 3.0.4；`public/app-update.json` 先写 3.0.4 占位、CI 出包后回填真实 size/sha256；产物 `CarLXMusic-v3.0.4-android.apk` + 别名 `CarLXMusic-android.apk`。
+- 测试：`npm run test:server` 全 PASS（含 diag 用例）；`test:native`、`test:native:search`、网页 e2e 回归；本地 `assembleDebug` 通过（versionCode 304 / versionName 3.0.4）。
+- 已知说明：静态黑名单脚本默认不参与搜索，可在设置页「音源开关」或失效源「重新启用」手动开启；动态失效 6 小时后自动复测恢复。
+
+
 ## [2026-12-31] v3.0.3：树莓派统一后台 + 多端数据同步（收藏 / 歌单 / 历史 / 设置）
 
 **设计决策**：PRD 第七节原计划另起 `lx-music-sync-server(:9527)` + Tunnel ingress；实际收口进 **carlx-api 同一个 :1311 容器**（已有 HTTPS/Tunnel/令牌），不新增容器与端口、不改 cloudflared，多端统一走 `/api/sync/v2`（后续 iOS/其他端接入同一套接口）。记录为对 PRD 第五、七节的偏差。

@@ -1,7 +1,10 @@
 package com.carlx.music
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -18,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -30,11 +34,13 @@ import java.util.UUID
 enum class PlayPhase { IDLE, RESOLVING, BUFFERING, PLAYING, PAUSED, ERROR }
 
 /**
- * 界面状态与业务动作（V3.0.2：搜索 + 取链 + 原生播放）
+ * 界面状态与业务动作
  * - 音源：拉索引 → QuickJS(dokar) 沙箱加载 → 后台静默测速排序（smartRank：优选 3 源 → 0 结果扩全量）
  * - 搜索：多源并发（JS 侧 Promise.all + 协程异步桥），分批增量上屏，全局截止 20s
  * - 点播：直链取链带音质降级（选定 → 320k → 128k）→ 自建中继兜底 → 跨源回退；每条候选真实试播
  * - 更新：多源取最高版本 → 应用内下载（断点续传）→ SHA256 + 签名校验 → 拉起安装器
+ * - V3.0.3：树莓派多端同步（SQLite 离线缓存 + /api/sync/v2 LWW + 收藏/歌单/历史）
+ * - V3.0.4：五层网络自检 + 播放诊断 + 失效源黑名单/音源开关 + 离线态/冷启动计时
  */
 class AppState(private val app: Context) {
     private val main = Handler(Looper.getMainLooper())
@@ -114,6 +120,37 @@ class AppState(private val app: Context) {
     var addTarget by mutableStateOf<Song?>(null)
     private var syncJob: Job? = null
 
+    // ---------------- V3.0.4：黑名单 / 音源开关 / 旧功能对齐 / 离线 / 诊断 ----------------
+    /** 静态黑名单强制开启（手动覆盖）+ 普通脚本手动关闭（存脚本名 bare） */
+    private val forceOn: MutableSet<String> = mutableSetOf()
+    private val forceOff: MutableSet<String> = mutableSetOf()
+    /** 动态失效：来源 key → 标记时间戳（测速失败/0 结果；TTL 6h 后自动复测） */
+    private val autoBad: MutableMap<String, Long> = mutableMapOf()
+    val badSources = mutableStateListOf<BadSource>()
+    val scriptRows = mutableStateListOf<ScriptRow>()
+    var scriptCount by mutableStateOf(0)
+    var disabledScriptCount by mutableStateOf(0)
+
+    // 搜索历史（最多 20 条，存 prefs）
+    val searchHistory = mutableStateListOf<String>()
+    // 播放模式
+    var playMode by mutableStateOf(
+        runCatching { PlayMode.valueOf(prefs.getString("play_mode", "ORDER") ?: "ORDER") }.getOrDefault(PlayMode.ORDER)
+    )
+    // 离线态 + 冷启动首帧计时
+    var offline by mutableStateOf(false)
+    var firstFrameMs by mutableStateOf(0L)
+    private val bootAt = SystemClock.elapsedRealtime()
+
+    // 诊断
+    var diagBusy by mutableStateOf(false)
+    var diagKind by mutableStateOf("")
+    var diagText by mutableStateOf("")
+    var diagUploadStatus by mutableStateOf("未上报")
+    private var diagJob: Job? = null
+    @Volatile
+    private var diagUploadBusy = false
+
     private val playback: PlaybackManager = PlaybackManager(app, object : PlaybackManager.Callback {
         override fun onState(state: Int, name: String) {
             ui {
@@ -163,14 +200,52 @@ class AppState(private val app: Context) {
 
     fun boot() {
         loadRank()
+        loadSearchHistory()
+        loadPolicy()
+        refreshOnline(quiet = true)
         log("启动 v${AppConfig.versionName}（versionCode ${AppConfig.versionCode}）· 原生版")
         store = SyncStore(app)
-        loadLocalData()
+        // 本地库读取放后台协程，不阻塞首帧（冷启动 ≤3s）
+        scope.launch { loadLocalData() }
         playback.connect()
         reloadSources(forceIndex = false)
         checkUpdate(silent = true)
         startSyncLoop()
         if (syncAuto) syncNow(manual = false)
+    }
+
+    /** 首帧渲染完成回调（AppScreen LaunchedEffect），记录冷启动耗时 */
+    fun markFirstFrame() {
+        if (firstFrameMs > 0) return
+        firstFrameMs = (SystemClock.elapsedRealtime() - bootAt).coerceAtLeast(1)
+        log("冷启动首帧 ${firstFrameMs}ms（目标 ≤3000ms）" + if (firstFrameMs > 3000) " · ⚠ 超过 3s，请检查启动任务" else "")
+    }
+
+    // ---------------- 离线态（V3.0.4） ----------------
+
+    private fun isNetworkOnline(): Boolean {
+        return try {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val n = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(n) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } else {
+                @Suppress("DEPRECATION")
+                val ni = cm.activeNetworkInfo
+                ni != null && ni.isConnected
+            }
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    /** 刷新在线状态；断网进入离线态（界面横幅提示，使用本地缓存，不白屏） */
+    private fun refreshOnline(quiet: Boolean = false) {
+        val off = !isNetworkOnline()
+        if (off == offline) return
+        ui { offline = off }
+        if (!quiet) log(if (off) "网络断开：进入离线模式（本地缓存可读，联网后自动同步）" else "网络已恢复在线")
     }
 
     // =====================================================================
@@ -189,8 +264,9 @@ class AppState(private val app: Context) {
                 val idx = SourceRepository.fetchIndex(app, forceIndex)
                 idx.errors.forEach { log("索引: $it") }
                 if (idx.files.isEmpty()) {
+                    refreshOnline()
                     ui {
-                        sourcePhase = "音源索引获取失败（网络不可用）"
+                        sourcePhase = if (offline) "离线且无本地缓存：无法加载音源" else "音源索引获取失败（网络不可用）"
                         sourceBusy = false
                     }
                     return@launch
@@ -212,22 +288,29 @@ class AppState(private val app: Context) {
                 val old = engine
                 engine = eng
                 sources = srcList
+                recomputeSourcePolicy()
                 try {
                     old?.close()
                 } catch (_: Throwable) {
                 }
                 eng.drainLogs().filter { it.startsWith("[E]") || it.startsWith("[W]") }.take(10).forEach { log(it) }
+                refreshOnline()
                 ui {
                     loadStat = stat
-                    searchableCount = srcList.count { it.canSearch() }
                     sourceProgress = 1f
                     sourceBusy = false
-                    sourcePhase = if (stat.sources > 0) "就绪：${stat.sources} 个来源可用" else "加载完成，但无可用来源"
+                    sourcePhase = when {
+                        stat.sources <= 0 -> "加载完成，但无可用来源"
+                        offline -> "离线就绪：${stat.sources} 个来源（本地缓存）"
+                        else -> "就绪：${stat.sources} 个来源可用"
+                    }
                 }
                 log("音源加载完成：脚本 ${stat.total} · 执行成功 ${stat.loaded} · 注册成功 ${stat.registeredScripts} · 可用来源 ${stat.sources} · 跳过危险脚本 ${stat.skipped.size} · 失败 ${stat.failed.size}")
+                if (badSources.isNotEmpty()) log("失效黑名单：${badSources.size} 个来源默认关闭（静态 ${SourcePolicy.KNOWN_BAD_SCRIPT_BARES.size} 个脚本 + 测速异常）")
                 stat.failed.take(5).forEach { log("失败: ${it.name} [${it.error}] ${it.message.take(80)}") }
                 if (stat.sources > 0) runSpeedTest()
             } catch (t: Throwable) {
+                refreshOnline()
                 log("音源加载异常：${t.message ?: t.javaClass.simpleName}")
                 ui {
                     sourcePhase = "加载异常：" + (t.message ?: t.javaClass.simpleName)
@@ -237,11 +320,18 @@ class AppState(private val app: Context) {
         }
     }
 
-    /** 后台静默测速：每源搜「晴天」limit=3，按耗时取最快 3 个源为优选源（smartRank） */
+    /** 后台静默测速：每源搜「晴天」limit=3，按耗时取最快 3 个源为优选源（smartRank）；失败源记入动态失效黑名单 */
     private suspend fun runSpeedTest() {
         val eng = engine ?: return
-        val pool = sources.filter { it.canSearch() }
-        if (pool.isEmpty()) return
+        if (offline) {
+            log("离线状态：跳过音源测速（沿用上次排序）")
+            return
+        }
+        val pool = enabledSearchPool()
+        if (pool.isEmpty()) {
+            log("测速排序跳过：没有已启用的可搜索音源")
+            return
+        }
         val t0 = SystemClock.elapsedRealtime()
         val arr = try {
             eng.searchMany(SourceRef.toJsArray(pool), "晴天", 3)
@@ -251,6 +341,8 @@ class AppState(private val app: Context) {
         }
         val stats = rankStats.toMutableMap()
         val ok = ArrayList<Pair<String, Long>>()
+        val failedKeys = ArrayList<String>()
+        val now = System.currentTimeMillis()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val key = o.optString("key")
@@ -260,19 +352,146 @@ class AppState(private val app: Context) {
             if (okFlag && ms >= 0) {
                 stats[key] = ms
                 ok.add(key to ms)
+                autoBad.remove(key)
             } else {
                 stats[key] = 9_999_999L
+                failedKeys.add(key)
             }
         }
         if (ok.isEmpty()) {
-            log("测速排序：全部音源无响应（保留原排序）")
+            // 全部无响应 → 多为断网/网络抖动，不批量拉黑
+            log("测速排序：全部音源无响应（保留原排序，不标记失效）")
             return
         }
+        for (k in failedKeys) autoBad[k] = now
         ok.sortBy { it.second }
         rankStats = stats
         rankActive = ok.take(3).map { it.first }
         saveRank()
+        savePolicy()
+        if (failedKeys.isNotEmpty()) log("测速标记接口失效 ${failedKeys.size} 个来源（6 小时后自动复测）")
+        recomputeSourcePolicy()
         log("智能排序已更新：优选 ${rankActive.size} 个最快源（最快 ${ok[0].second}ms，测速总耗时 ${SystemClock.elapsedRealtime() - t0}ms）")
+    }
+
+    // ---------------- 失效黑名单 / 脚本开关（V3.0.4） ----------------
+
+    private fun isScriptEnabledName(bare: String): Boolean = SourcePolicy.isScriptEnabled(bare, forceOn, forceOff)
+
+    private fun isAutoBadKey(key: String): Boolean {
+        val ts = autoBad[key] ?: return false
+        return SourcePolicy.isAutoBadActive(ts)
+    }
+
+    /** 启用中的全部来源（脚本开关 + 动态失效过滤） */
+    private fun enabledPool(): List<SourceRef> {
+        return sources.filter {
+            isScriptEnabledName(SourcePolicy.bareScript(it.scriptName)) && !isAutoBadKey(it.key)
+        }
+    }
+
+    private fun enabledSearchPool(): List<SourceRef> = enabledPool().filter { it.canSearch() }
+
+    /** 依据 sources + 开关/黑名单，重建 UI 状态：失效源列表、脚本开关行、可搜索计数 */
+    private fun recomputeSourcePolicy() {
+        val rowsByScript = LinkedHashMap<String, MutableList<SourceRef>>()
+        for (s in sources) {
+            val bare = SourcePolicy.bareScript(s.scriptName).ifEmpty { s.platform.ifEmpty { "未知脚本" } }
+            rowsByScript.getOrPut(bare) { ArrayList() }.add(s)
+        }
+        val bad = ArrayList<BadSource>()
+        for (s in sources) {
+            val bare = SourcePolicy.bareScript(s.scriptName)
+            val knownBad = SourcePolicy.KNOWN_BAD_SCRIPT_BARES.contains(bare)
+            val auto = isAutoBadKey(s.key)
+            if (auto) {
+                bad.add(BadSource(s.key, bare, s.name.ifEmpty { s.platform }, s.platform, "接口失效"))
+            } else if (knownBad && !forceOn.contains(bare)) {
+                bad.add(BadSource(s.key, bare, s.name.ifEmpty { s.platform }, s.platform, "已确认失效"))
+            }
+        }
+        val rows = rowsByScript.entries.map { (bare, list) ->
+            val enabled = isScriptEnabledName(bare)
+            val platforms = list.map { it.platform }.distinct().take(4).joinToString("/")
+            ScriptRow(
+                bare = bare,
+                sources = list.size,
+                platforms = platforms + (if (list.size > 4) "…" else ""),
+                enabled = enabled,
+                knownBad = SourcePolicy.KNOWN_BAD_SCRIPT_BARES.contains(bare),
+            )
+        }.sortedWith(compareBy<ScriptRow> { !it.enabled }.thenBy { it.bare })
+        val enabledSearchable = enabledSearchPool().count { it.canSearch() }
+        ui {
+            badSources.clear()
+            badSources.addAll(bad)
+            scriptRows.clear()
+            scriptRows.addAll(rows)
+            scriptCount = rows.size
+            disabledScriptCount = rows.count { !isScriptEnabledName(it.bare) }
+            searchableCount = enabledSearchable
+        }
+    }
+
+    private fun loadPolicy() {
+        try {
+            val o = JSONObject(prefs.getString("src_auto_bad", "{}") ?: "{}")
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ts = o.optLong(k, 0L)
+                if (ts > 0L) autoBad[k] = ts
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            prefs.getString("src_force_on", "[]")?.let { raw ->
+                val a = JSONArray(raw)
+                for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { forceOn.add(it) }
+            }
+            prefs.getString("src_force_off", "[]")?.let { raw ->
+                val a = JSONArray(raw)
+                for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotEmpty() }?.let { forceOff.add(it) }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun savePolicy() {
+        try {
+            val now = System.currentTimeMillis()
+            val bad = JSONObject()
+            for ((k, ts) in autoBad) if (SourcePolicy.isAutoBadActive(ts, now)) bad.put(k, ts)
+            prefs.edit()
+                .putString("src_auto_bad", bad.toString())
+                .putString("src_force_on", JSONArray(forceOn.toList()).toString())
+                .putString("src_force_off", JSONArray(forceOff.toList()).toString())
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 设置页「音源开关」：切换某脚本启用/关闭（静态黑名单脚本走强制开启集合） */
+    fun toggleScriptEnabled(bare: String) {
+        if (SourcePolicy.KNOWN_BAD_SCRIPT_BARES.contains(bare)) {
+            if (!forceOn.remove(bare)) forceOn.add(bare)
+        } else {
+            if (!forceOff.remove(bare)) forceOff.add(bare)
+        }
+        savePolicy()
+        recomputeSourcePolicy()
+        log("音源脚本「$bare」已${if (isScriptEnabledName(bare)) "启用" else "关闭"}")
+    }
+
+    /** 设置页失效源「重新启用」：清动态失效标记（或静态黑名单强制开启） */
+    fun enableBadSource(key: String) {
+        val s = sources.find { it.key == key } ?: return
+        val bare = SourcePolicy.bareScript(s.scriptName)
+        autoBad.remove(key)
+        if (SourcePolicy.KNOWN_BAD_SCRIPT_BARES.contains(bare)) forceOn.add(bare)
+        savePolicy()
+        recomputeSourcePolicy()
+        log("已重新启用失效音源：${s.name}（$bare）")
     }
 
     private fun loadRank() {
@@ -334,10 +553,16 @@ class AppState(private val app: Context) {
             return
         }
         query = kw
-        val pool = sources.filter { it.canSearch() }
+        addSearchHistory(kw)
+        val allPool = sources.filter { it.canSearch() }
+        val enabled = enabledSearchPool()
+        val pool = if (enabled.isNotEmpty()) enabled else allPool
         if (pool.isEmpty()) {
             searchStatus = if (sourceBusy) "音源仍在加载中，请稍候再搜…" else "没有可用音源，请到「设置」重新加载音源"
             return
+        }
+        if (enabled.isEmpty() && allPool.isNotEmpty()) {
+            log("已启用音源为 0（全部关闭或失效），本次回退使用全部 ${allPool.size} 个来源")
         }
         val seq = ++searchSeq
         searching = true
@@ -460,15 +685,87 @@ class AppState(private val app: Context) {
     }
 
     private fun onTrackEnded() {
-        if (queue.isNotEmpty() && playIndex >= 0 && playIndex + 1 < queue.size) {
-            ui { playAt(playIndex + 1) }
-        } else {
-            ui {
-                playPhase = PlayPhase.PAUSED
-                isPlaying = false
-                playStatus = "播放结束"
+        if (queue.isEmpty()) return
+        when (playMode) {
+            PlayMode.SINGLE -> ui { playAt(playIndex.coerceAtLeast(0)) }
+            PlayMode.SHUFFLE -> {
+                if (queue.size <= 1) {
+                    ui { playAt(0) }
+                } else {
+                    val next = queue.indices.filter { it != playIndex }.random()
+                    ui { playAt(next) }
+                }
+            }
+            PlayMode.ORDER -> {
+                if (playIndex >= 0 && playIndex + 1 < queue.size) {
+                    ui { playAt(playIndex + 1) }
+                } else if (queue.size > 1) {
+                    ui { playAt(0) }
+                } else {
+                    ui {
+                        playPhase = PlayPhase.PAUSED
+                        isPlaying = false
+                        playStatus = "播放结束"
+                    }
+                }
             }
         }
+    }
+
+    /** 播放模式切换：列表循环 → 单曲循环 → 随机播放（V3.0.4 对齐 V3.0.0） */
+    fun cyclePlayMode() {
+        playMode = when (playMode) {
+            PlayMode.ORDER -> PlayMode.SINGLE
+            PlayMode.SINGLE -> PlayMode.SHUFFLE
+            PlayMode.SHUFFLE -> PlayMode.ORDER
+        }
+        prefs.edit().putString("play_mode", playMode.name).apply()
+        log("播放模式：${playMode.label}")
+    }
+
+    // ---------------- 搜索历史（V3.0.4 对齐 V3.0.0：最多 20 条） ----------------
+
+    private fun loadSearchHistory() {
+        val list = ArrayList<String>()
+        try {
+            val arr = JSONArray(prefs.getString("search_history", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty() && !list.contains(s)) list.add(s)
+            }
+        } catch (_: Throwable) {
+        }
+        searchHistory.clear()
+        searchHistory.addAll(list.take(20))
+    }
+
+    private fun saveSearchHistory() {
+        try {
+            prefs.edit().putString("search_history", JSONArray(searchHistory.toList()).toString()).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun addSearchHistory(kw: String) {
+        val k = kw.trim()
+        if (k.isEmpty()) return
+        val next = ArrayList(searchHistory)
+        next.remove(k)
+        next.add(0, k)
+        searchHistory.clear()
+        searchHistory.addAll(next.take(20))
+        saveSearchHistory()
+    }
+
+    fun removeSearchHistory(kw: String) {
+        if (searchHistory.remove(kw)) saveSearchHistory()
+    }
+
+    fun clearSearchHistory() {
+        if (searchHistory.isEmpty()) return
+        searchHistory.clear()
+        saveSearchHistory()
+        log("已清空搜索历史")
     }
 
     fun togglePlay() {
@@ -692,7 +989,9 @@ class AppState(private val app: Context) {
         val eng = engine ?: return null
         val singerFirst = song.singer.split('/', '、', '&', ',', '，').firstOrNull()?.trim().orEmpty()
         val kw = (song.name + " " + singerFirst).trim()
-        val pool = sources.filter { it.canSearch() && it.key != song.sourceKey }
+        val allPool = sources.filter { it.canSearch() && it.key != song.sourceKey }
+        val enabled = allPool.filter { isScriptEnabledName(SourcePolicy.bareScript(it.scriptName)) && !isAutoBadKey(it.key) }
+        val pool = if (enabled.isNotEmpty()) enabled else allPool
         if (pool.isEmpty()) return null
         val ranked = pool.sortedBy { rankStats[it.key] ?: 9_999_999L }
         for (s in ranked.take(6)) {
@@ -1016,6 +1315,7 @@ class AppState(private val app: Context) {
         scope.launch {
             while (isActive) {
                 delay(20_000)
+                refreshOnline()
                 if (syncAuto && !syncBusy) {
                     try {
                         runSync(manual = false)
@@ -1072,6 +1372,340 @@ class AppState(private val app: Context) {
             syncBusy = false
             syncStatus = status
             syncDetail = detail
+        }
+    }
+
+    // =====================================================================
+    // 诊断（V3.0.4）：五层网络自检（全源并行）+ 播放诊断 + 上报
+    // =====================================================================
+
+    fun runNetDiag() {
+        if (diagBusy) return
+        diagBusy = true
+        diagKind = "网络诊断"
+        diagText = ""
+        diagUploadStatus = "未上报"
+        diagJob?.cancel()
+        diagJob = scope.launch { deepNetDiag() }
+    }
+
+    fun runPlayDiag() {
+        if (diagBusy) return
+        diagBusy = true
+        diagKind = "播放诊断"
+        diagText = ""
+        diagUploadStatus = "未上报"
+        diagJob?.cancel()
+        diagJob = scope.launch { playDiag() }
+    }
+
+    private fun diagAppend(lines: MutableList<String>, line: String) {
+        lines.add(line)
+        val txt = lines.joinToString("\n")
+        ui { diagText = txt }
+    }
+
+    private fun httpProbeText(url: String, timeoutMs: Int, headers: Map<String, String> = emptyMap()): Pair<Boolean, String> {
+        val t0 = SystemClock.elapsedRealtime()
+        val r = Http.request(url, "GET", headers, null, timeoutMs)
+        val ms = SystemClock.elapsedRealtime() - t0
+        val ok = r.statusCode > 0
+        val text = if (ok) "HTTP ${r.statusCode} (${ms}ms)" else "❌ ${r.error.ifEmpty { "无响应" }} (${ms}ms)"
+        return ok to text
+    }
+
+    private suspend fun deepNetDiag() {
+        val lines = ArrayList<String>()
+        val t0 = SystemClock.elapsedRealtime()
+        try {
+            diagAppend(lines, "== 深度网络诊断（五层）==")
+            diagAppend(lines, SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+            diagAppend(lines, "版本: v${AppConfig.versionName} (${AppConfig.versionCode}) · 原生版")
+            diagAppend(lines, "设备: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            diagAppend(lines, "冷启动首帧: ${if (firstFrameMs > 0) "${firstFrameMs}ms" else "未记录"} · 网络: ${if (offline) "离线" else "在线"}")
+            diagAppend(lines, "")
+
+            val failedLayers = ArrayList<String>()
+
+            // ① 应用源站（音源清单）
+            val (ok1, t1) = httpProbeText(AppConfig.sourceBases.first() + "/api/sources", 8000)
+            if (!ok1) failedLayers.add("应用源站")
+            diagAppend(lines, "① 应用源站（音源清单 /api/sources）: $t1")
+
+            // ② 音源 API / 自建服务（音频中继 + 业务网关）
+            val t2s = SystemClock.elapsedRealtime()
+            val r2 = Http.request(AppConfig.relayBase + "/api/health", "GET", emptyMap(), null, 8000)
+            val ms2 = SystemClock.elapsedRealtime() - t2s
+            val ok2 = r2.statusCode in 200..299
+            if (!ok2) failedLayers.add("自建服务")
+            val svc = try {
+                JSONObject(r2.body).optString("service")
+            } catch (_: Throwable) {
+                ""
+            }
+            val line2 = if (ok2) {
+                "HTTP ${r2.statusCode}" + (if (svc.isNotEmpty()) " service=$svc" else "") + " (${ms2}ms)"
+            } else {
+                "❌ ${r2.error.ifEmpty { "HTTP ${r2.statusCode}" }} (${ms2}ms)"
+            }
+            diagAppend(lines, "② 音源 API / 自建服务（/api/health）: $line2")
+
+            // ③ 国内通道
+            val (ok3, t3) = httpProbeText("https://www.baidu.com", 10000, mapOf("User-Agent" to "Mozilla/5.0"))
+            if (!ok3) failedLayers.add("国内通道")
+            diagAppend(lines, "③ 国内通道（baidu.com）: $t3")
+
+            // ④ 国外通道
+            val (ok4, t4) = httpProbeText("https://api.github.com", 10000)
+            if (!ok4) failedLayers.add("国外通道")
+            diagAppend(lines, "④ 国外通道（api.github.com）: $t4")
+
+            // ⑤ 全源搜索实测：全部已启用可搜索音源并行（不抽样），关键词「周杰伦」
+            val allSearch = sources.filter { it.canSearch() }
+            val enabledSearch = enabledSearchPool()
+            val pool = if (enabledSearch.isNotEmpty()) enabledSearch else allSearch
+            diagAppend(lines, "")
+            diagAppend(lines, "⑤ 全源搜索实测（关键词「周杰伦」，${pool.size} 个音源并行）:")
+            var ok5 = 0
+            var zero5 = 0
+            var fail5 = 0
+            if (pool.isEmpty()) {
+                diagAppend(lines, "   ⚠ 无已启用的可搜索音源（音源未加载完或全部关闭）")
+            } else {
+                val batchSize = 12
+                val deadline = System.currentTimeMillis() + 30_000
+                var i = 0
+                while (i < pool.size && System.currentTimeMillis() < deadline) {
+                    val chunk = pool.subList(i, minOf(i + batchSize, pool.size))
+                    i += batchSize
+                    val arr = try {
+                        withTimeoutOrNull(25_000) { engine?.searchMany(SourceRef.toJsArray(chunk), "周杰伦", 10) } ?: JSONArray()
+                    } catch (t: Throwable) {
+                        JSONArray()
+                    }
+                    val byKey = HashMap<String, JSONObject>()
+                    for (j in 0 until arr.length()) {
+                        arr.optJSONObject(j)?.let { byKey[it.optString("key")] = it }
+                    }
+                    for (s in chunk) {
+                        val o = byKey[s.key]
+                        val list = o?.optJSONArray("list")
+                        val ms = o?.optLong("ms", -1L) ?: -1L
+                        when {
+                            o == null -> {
+                                fail5++
+                                diagAppend(lines, "   · ${s.name}: ❌ 无响应/超时")
+                            }
+                            o.optBoolean("ok") && list != null && list.length() > 0 -> {
+                                ok5++
+                                diagAppend(lines, "   · ${s.name}: ✅ ${list.length()} 首 (${ms}ms)")
+                            }
+                            o.optBoolean("ok") -> {
+                                zero5++
+                                diagAppend(lines, "   · ${s.name}: ⚠ 0 首 (${ms}ms)")
+                            }
+                            else -> {
+                                fail5++
+                                diagAppend(lines, "   · ${s.name}: ❌ ${o.optString("error").take(60)} (${ms}ms)")
+                            }
+                        }
+                    }
+                }
+                if (i < pool.size) diagAppend(lines, "   · …剩余 ${pool.size - i} 个源因总耗时 >30s 未实测")
+                diagAppend(lines, "   汇总: $ok5 个可用 · $zero5 个无结果 · $fail5 个失败")
+            }
+
+            // ⑥ 音源加载统计
+            diagAppend(lines, "")
+            diagAppend(lines, "⑥ 音源加载:")
+            val st = loadStat
+            if (st == null) {
+                diagAppend(lines, "   音源尚未加载完成")
+            } else {
+                diagAppend(lines, "   脚本 ${st.total} · 执行成功 ${st.loaded} · 注册成功 ${st.registeredScripts} · 可用来源 ${st.sources}")
+                diagAppend(lines, "   跳过危险脚本 ${st.skipped.size} · 加载失败 ${st.failed.size} · 已启用可搜索 ${pool.size}/全部 ${allSearch.size} · 失效关闭 ${badSources.size} · 优选源 ${rankActive.size}")
+                st.failed.take(5).forEach { diagAppend(lines, "   - 失败 ${it.name}: ${it.error} ${it.message.take(60)}") }
+            }
+
+            // 结论
+            diagAppend(lines, "")
+            diagAppend(lines, "== 结论 ==")
+            diagAppend(lines, if (failedLayers.isEmpty()) "网络层：①-④ 全部连通，网络正常。" else "网络层：异常项 ${failedLayers.joinToString("、")}（先检查车机网络/热点/代理）")
+            diagAppend(lines, when {
+                pool.isEmpty() -> "搜索层：无启用可搜索音源，先重新加载音源。"
+                ok5 > 0 -> "搜索层：实测 $ok5 个音源可返回结果，搜索链路正常。"
+                else -> "搜索层：${pool.size} 个已启用音源全部无结果/失败，多为上游接口变动（非车机网络问题）。"
+            })
+            if (ok5 > 0 || zero5 > 0) {
+                diagAppend(lines, "失效判定：失败或 0 结果的源会在后台测速后自动标记「接口失效」（6 小时后复测），设置页可手动重新启用。")
+            }
+            diagAppend(lines, "总耗时 ${String.format(Locale.US, "%.1f", (SystemClock.elapsedRealtime() - t0) / 1000.0)}s · 可点「复制报告」或「上报报告」")
+        } catch (t: Throwable) {
+            diagAppend(lines, "诊断异常：${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            ui {
+                diagBusy = false
+                diagKind = ""
+            }
+        }
+    }
+
+    private suspend fun playDiag() {
+        val lines = ArrayList<String>()
+        val t0 = SystemClock.elapsedRealtime()
+        try {
+            diagAppend(lines, "== 播放诊断 ==")
+            diagAppend(lines, SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+            diagAppend(lines, "版本: v${AppConfig.versionName} (${AppConfig.versionCode}) · 网络: ${if (offline) "离线" else "在线"}")
+            diagAppend(lines, "")
+
+            // ① 真实样本歌：从优选音源并发搜索「周杰伦」，取第一首有结果的歌
+            val pool = smartActive(enabledSearchPool().ifEmpty { sources.filter { it.canSearch() } }).take(6)
+            var sample: Song? = null
+            if (pool.isNotEmpty()) {
+                val arr = try {
+                    withTimeoutOrNull(20_000) { engine?.searchMany(SourceRef.toJsArray(pool), "周杰伦", 5) } ?: JSONArray()
+                } catch (_: Throwable) {
+                    JSONArray()
+                }
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (!o.optBoolean("ok")) continue
+                    val list = o.optJSONArray("list") ?: continue
+                    val item = list.optJSONObject(0) ?: continue
+                    val src = pool.find { it.key == o.optString("key") } ?: continue
+                    sample = Song.fromRaw(item, src, "diag-sample")
+                    break
+                }
+            }
+            val song = sample
+            if (song == null) {
+                diagAppend(lines, "① 样本: ❌ 前 ${pool.size} 个优选音源均无搜索结果，无法生成测试样本（请先跑「网络诊断」）")
+                diagAppend(lines, "== 播放诊断中止 ==")
+                return
+            }
+            diagAppend(lines, "① 样本: 《${song.name}》${song.singer} · 音源: ${song.sourceName}（${song.platform().ifEmpty { "x" }}）")
+
+            // ② 取链（音质阶梯降级 + 中继候选），与真实点播同一套 buildPlan
+            val plan = buildPlan(song)
+            val direct = plan.candidates.firstOrNull { it.kind == "direct" }
+            val relay = plan.candidates.firstOrNull { it.kind == "relay" }
+            if (plan.candidates.isEmpty()) {
+                diagAppend(lines, "② 取链: ❌ ${plan.notes.firstOrNull() ?: "无可用播放地址"}")
+            } else {
+                diagAppend(lines, "② 取链: ✅ " + plan.candidates.joinToString(" → ") { it.label })
+                plan.notes.forEach { diagAppend(lines, "   备注: $it") }
+            }
+
+            // ③ 直连实测
+            var directOk: Boolean? = null
+            if (direct != null) {
+                val p = DiagSupport.probeAudio(direct.url)
+                directOk = p.ok
+                diagAppend(lines, "③ 直连音频实测（Range 0-2047）: ${p.line()}")
+            } else {
+                diagAppend(lines, "③ 直连音频实测: 跳过（无直连候选）")
+            }
+
+            // ④ 中继实测
+            var relayOk: Boolean? = null
+            if (relay != null) {
+                val p = DiagSupport.probeAudio(relay.url)
+                relayOk = p.ok
+                diagAppend(lines, "④ 自有中继实测（/api/lx/audio，Range 0-2047）: ${p.line()}")
+            } else {
+                diagAppend(lines, "④ 自有中继实测: 跳过（该样本无中继候选：需 kuwo/netease 且有平台 id）")
+            }
+
+            // ⑤ 服务端统一取链兜底（/api/music-url）
+            val su = try {
+                SyncClient.musicUrl(
+                    AppConfig.relayBase, song.name,
+                    song.singer.takeIf { it != "未知歌手" } ?: "", song.songId(), song.platform(),
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            if (su != null) {
+                val p = DiagSupport.probeAudio(su)
+                diagAppend(lines, "⑤ 服务端统一取链（/api/music-url）: ✅ 已返回可播地址 · 字节实测 ${p.line()}")
+            } else {
+                diagAppend(lines, "⑤ 服务端统一取链（/api/music-url）: ❌ 未命中/超时")
+            }
+
+            // 结论
+            diagAppend(lines, "")
+            diagAppend(lines, "== 结论 ==")
+            diagAppend(lines, when {
+                directOk == true -> "直连可用：播放会优先走直连 CDN。"
+                directOk == false && relayOk == true -> "直连不可达/被拦截，但自有中继可用：播放会自动走中继。"
+                relayOk == true -> "本样本无直连候选，自有中继可用：播放可走中继。"
+                directOk == false && relayOk == false -> "直连与中继均失败：多为上游无版权/无流，换一首再试；若全部失败先跑「网络诊断」。"
+                directOk == true && relayOk == false -> "直连可用、中继失败：播放仍可正常直连。"
+                else -> "无法判定：本样本既无直连候选也无中继候选（依赖「服务端统一取链」结果）。"
+            })
+            diagAppend(lines, "总耗时 ${String.format(Locale.US, "%.1f", (SystemClock.elapsedRealtime() - t0) / 1000.0)}s")
+        } catch (t: Throwable) {
+            diagAppend(lines, "诊断异常：${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            ui {
+                diagBusy = false
+                diagKind = ""
+            }
+        }
+    }
+
+    /** 上报当前诊断报告到树莓派 carlx-api（POST /api/diag 公开接口，无需令牌） */
+    fun uploadDiag() {
+        val text = diagText
+        if (text.isEmpty()) {
+            diagUploadStatus = "请先运行一次诊断"
+            return
+        }
+        if (diagUploadBusy) return
+        diagUploadBusy = true
+        diagUploadStatus = "正在上报…"
+        scope.launch {
+            try {
+                val st = loadStat
+                val ls = JSONObject()
+                    .put("total", st?.total ?: 0)
+                    .put("loaded", st?.loaded ?: 0)
+                    .put("registeredScripts", st?.registeredScripts ?: 0)
+                    .put("sources", st?.sources ?: 0)
+                    .put("skipped", st?.skipped?.size ?: 0)
+                    .put("failed", st?.failed?.size ?: 0)
+                val body = JSONObject()
+                    .put("version", AppConfig.versionName)
+                    .put("ua", "${AppConfig.ua} ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}")
+                    .put("loadStat", ls)
+                    .put("report", text)
+                    .toString()
+                val r = Http.request(
+                    AppConfig.relayBase + "/api/diag", "POST",
+                    mapOf("Content-Type" to "application/json"), body, 20_000,
+                )
+                val j = try {
+                    JSONObject(r.body)
+                } catch (_: Throwable) {
+                    null
+                }
+                val id = j?.optString("id").orEmpty()
+                if (r.ok && j?.optBoolean("ok") == true && id.isNotEmpty()) {
+                    ui { diagUploadStatus = "已上报 #$id · " + SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) }
+                    log("诊断报告已上报：$id")
+                } else {
+                    val err = j?.optString("error")?.takeIf { it.isNotEmpty() } ?: r.error.ifEmpty { "HTTP ${r.statusCode}" }
+                    ui { diagUploadStatus = "上报失败：$err" }
+                    log("诊断报告上报失败：$err")
+                }
+            } catch (t: Throwable) {
+                val m = t.message ?: t.javaClass.simpleName
+                ui { diagUploadStatus = "上报失败：$m" }
+                log("诊断报告上报失败：$m")
+            } finally {
+                diagUploadBusy = false
+            }
         }
     }
 
@@ -1180,6 +1814,7 @@ class AppState(private val app: Context) {
 
     /** Activity.onResume 回调：从「安装未知应用」授权页返回后自动继续安装 */
     fun onResume() {
+        refreshOnline()
         if (pendingInstall && downloadedApk != null && Updater.canRequestInstall(app)) {
             installNow()
             return
@@ -1193,6 +1828,7 @@ class AppState(private val app: Context) {
     fun shutdown() {
         playJob?.cancel()
         syncJob?.cancel()
+        diagJob?.cancel()
         scope.cancel()
         playback.release()
         engine?.close()

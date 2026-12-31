@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- V3.0.4：深色启动窗口背景（冷启动 ≤3s、不白屏） -->
+    <style name="Theme.CarLx" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/carlx_bg</item>
+        <item name="android:colorBackground">@color/carlx_bg</item>
+        <item name="android:statusBarColor">@color/carlx_bg</item>
+        <item name="android:navigationBarColor">@color/carlx_bg</item>
+    </style>
+</resources>

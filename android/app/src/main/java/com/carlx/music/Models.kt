@@ -135,6 +135,35 @@ data class PlayPlan(
 data class PlayCandidate(val url: String, val label: String, val kind: String, val downgraded: Boolean = false)
 
 // =====================================================================
+// V3.0.4：诊断 / 黑名单 / 音源开关 用 UI 模型
+// =====================================================================
+
+/** 失效源条目（设置页「音源开关与失效源」列表，带「接口失效」徽标） */
+data class BadSource(
+    val key: String,
+    val scriptName: String,
+    val name: String,
+    val platform: String,
+    val reason: String,
+)
+
+/** 音源脚本开关行（按脚本聚合；一个脚本可注册多个平台来源） */
+data class ScriptRow(
+    val bare: String,
+    val sources: Int,
+    val platforms: String,
+    val enabled: Boolean,
+    val knownBad: Boolean,
+)
+
+/** 播放模式（V3.0.4 对齐 V3.0.0：列表循环 / 单曲循环 / 随机播放） */
+enum class PlayMode(val label: String) {
+    ORDER("列表循环"),
+    SINGLE("单曲循环"),
+    SHUFFLE("随机播放"),
+}
+
+// =====================================================================
 // V3.0.3：多端同步用数据模型 + 歌曲归档（收藏 / 歌单 / 历史 落 SQLite 与推树莓派的统一结构）
 // =====================================================================
 

@@ -18,7 +18,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="车载音乐"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.CarLx"
         android:usesCleartextTraffic="true">
 
         <activity

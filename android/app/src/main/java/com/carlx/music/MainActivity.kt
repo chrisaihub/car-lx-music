@@ -1,14 +1,20 @@
 package com.carlx.music
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -129,12 +140,15 @@ private enum class Tab { SEARCH, MINE, SETTINGS }
 @Composable
 private fun AppScreen(state: AppState) {
     var tab by remember { mutableStateOf(Tab.SEARCH) }
+    // 冷启动首帧计时（V3.0.4：目标 ≤3s）
+    LaunchedEffect(Unit) { state.markFirstFrame() }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CarLxColors.bg),
     ) {
         TopBar(state, tab) { tab = it }
+        if (state.offline) OfflineBanner()
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -151,6 +165,30 @@ private fun AppScreen(state: AppState) {
     }
     val target = state.addTarget
     if (target != null) AddToPlaylistDialog(state, target)
+}
+
+/** V3.0.4：离线态横幅（断网不白屏：本地缓存音源 + 本地收藏/歌单可读，联网自动同步） */
+@Composable
+private fun OfflineBanner() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(CarLxColors.warn.copy(alpha = 0.16f))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("⚠ 离线模式", color = CarLxColors.warn, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "网络不可用：已使用本地缓存音源与收藏/歌单，联网后自动恢复同步",
+            color = CarLxColors.warn.copy(alpha = 0.9f),
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
@@ -263,6 +301,10 @@ private fun SearchPane(state: AppState) {
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(6.dp))
+        if (state.results.isEmpty() && !state.searching && state.searchHistory.isNotEmpty()) {
+            SearchHistoryRow(state)
+            Spacer(Modifier.height(6.dp))
+        }
         if (state.results.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -287,6 +329,53 @@ private fun SearchPane(state: AppState) {
                             GlyphBtn("＋", CarLxColors.accent) { state.addTarget = song }
                         },
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchHistoryRow(state: AppState) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("搜索历史（${state.searchHistory.size}）", color = CarLxColors.sub, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(
+                "清空",
+                color = CarLxColors.danger,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { state.clearSearchHistory() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            state.searchHistory.forEach { kw ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(CarLxColors.card)
+                        .clickable { state.search(kw) }
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(kw, color = CarLxColors.text, fontSize = 13.sp, maxLines = 1)
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .clickable { state.removeSearchHistory(kw) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("✕", color = CarLxColors.sub, fontSize = 11.sp)
+                    }
                 }
             }
         }
@@ -685,6 +774,8 @@ private fun PlayerBar(state: AppState) {
                 }
             }
             Spacer(Modifier.width(12.dp))
+            PlayModeBtn(state)
+            Spacer(Modifier.width(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PlayerBtn("⏮", 46.dp, 18.sp) { state.playPrev() }
                 Spacer(Modifier.width(8.dp))
@@ -725,7 +816,9 @@ private fun PlayerBar(state: AppState) {
                         fontFamily = FontFamily.Monospace,
                     )
                     Spacer(Modifier.weight(1f))
+                    Text(state.playMode.label, color = CarLxColors.accent.copy(alpha = 0.85f), fontSize = 11.sp)
                     if (state.playSourceLabel.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             state.playSourceLabel,
                             color = CarLxColors.sub,
@@ -737,6 +830,26 @@ private fun PlayerBar(state: AppState) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlayModeBtn(state: AppState) {
+    val glyph = when (state.playMode) {
+        PlayMode.ORDER -> "循"
+        PlayMode.SINGLE -> "单"
+        PlayMode.SHUFFLE -> "随"
+    }
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(CarLxColors.track)
+            .border(1.dp, CarLxColors.accent.copy(alpha = 0.55f), CircleShape)
+            .clickable { state.cyclePlayMode() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(glyph, color = CarLxColors.accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -780,7 +893,276 @@ private fun SettingsPane(state: AppState) {
             UpdateCard(state, Modifier.weight(0.9f).fillMaxHeight())
         }
         SyncCard(state, Modifier.fillMaxWidth())
+        DiagCard(state)
+        SourceControlCard(state)
+        NameplateCard()
         LogCard(state, Modifier.fillMaxWidth().height(140.dp))
+    }
+}
+
+// =====================================================================
+// V3.0.4：诊断卡片 / 音源开关与失效源 / 专属铭牌
+// =====================================================================
+
+@Composable
+private fun DiagCard(state: AppState) {
+    val ctx = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CarLxColors.card),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("网络与播放诊断", color = CarLxColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (state.diagBusy) "正在运行${state.diagKind}…" else state.diagUploadStatus,
+                    color = if (state.diagBusy) CarLxColors.accent else CarLxColors.sub,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DiagBtn("网络诊断", accent = true, enabled = !state.diagBusy) { state.runNetDiag() }
+                DiagBtn("播放诊断", enabled = !state.diagBusy) { state.runPlayDiag() }
+                DiagBtn("复制报告", enabled = state.diagText.isNotEmpty()) {
+                    try {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("carlx-diag", state.diagText))
+                        Toast.makeText(ctx, "诊断报告已复制（${state.diagText.length} 字）", Toast.LENGTH_SHORT).show()
+                    } catch (t: Throwable) {
+                        Toast.makeText(ctx, "复制失败：${t.message ?: t.javaClass.simpleName}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                DiagBtn("上报报告", enabled = state.diagText.isNotEmpty() && !state.diagBusy) { state.uploadDiag() }
+                Text(
+                    "五层：应用源站 / 自建服务 / 国内 / 国外 / 全源搜索",
+                    color = CarLxColors.sub,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(170.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CarLxColors.bg)
+                    .border(1.dp, CarLxColors.track, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+            ) {
+                if (state.diagText.isEmpty()) {
+                    Text(
+                        "点「网络诊断」生成五层报告（应用源站 / 音源 API / 国内通道 / 国外通道 / 全源搜索实测）；\n点「播放诊断」：样本歌 → 取链 → 直连 vs 中继 实测对比。\n报告可一键复制，或上报到树莓派后台（POST /api/diag，无需令牌）。",
+                        color = CarLxColors.sub,
+                        fontSize = 12.sp,
+                        lineHeight = 19.sp,
+                    )
+                } else {
+                    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        SelectionContainer {
+                            Text(
+                                state.diagText,
+                                color = CarLxColors.text,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagBtn(text: String, accent: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val bg = if (accent) (if (enabled) CarLxColors.accent else CarLxColors.track) else CarLxColors.track
+    val fg = when {
+        !enabled -> CarLxColors.sub
+        accent -> CarLxColors.onAccent
+        else -> CarLxColors.text
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    ) {
+        Text(text, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun SourceControlCard(state: AppState) {
+    var showSwitch by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = CarLxColors.card),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("音源开关与失效源", color = CarLxColors.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "脚本 ${state.scriptCount} 个 · 已关闭 ${state.disabledScriptCount} · 失效/关闭 ${state.badSources.size}",
+                    color = CarLxColors.sub,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                DiagBtn("音源开关") { showSwitch = true }
+            }
+            Spacer(Modifier.height(6.dp))
+            if (state.badSources.isEmpty()) {
+                Text(
+                    "暂无失效音源（黑名单 ${SourcePolicy.KNOWN_BAD_SCRIPT_BARES.size} 个脚本默认关闭；测速失败的来源自动标「接口失效」，6 小时后自动复测）",
+                    color = CarLxColors.sub,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            } else {
+                Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
+                    state.badSources.forEach { b ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                b.scriptName,
+                                color = CarLxColors.text,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(230.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Pill("接口失效", CarLxColors.danger)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "${b.name}（${b.platform}）",
+                                color = CarLxColors.sub,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            SmallBtn("重新启用") { state.enableBadSource(b.key) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "带「接口失效」徽标的来源默认不参与搜索；点「重新启用」可立即恢复（静态黑名单脚本会强制开启）。",
+                    color = CarLxColors.sub,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+    if (showSwitch) ScriptSwitchDialog(state) { showSwitch = false }
+}
+
+@Composable
+private fun ScriptSwitchDialog(state: AppState, onClose: () -> Unit) {
+    val enabledCount = state.scriptRows.count { it.enabled }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = CarLxColors.card,
+        title = {
+            Text("音源脚本开关（$enabledCount/${state.scriptRows.size} 启用）", color = CarLxColors.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                items(state.scriptRows, key = { it.bare }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    row.bare,
+                                    color = CarLxColors.text,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (row.knownBad) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Pill("接口失效", CarLxColors.danger)
+                                }
+                            }
+                            Text(
+                                "${row.sources} 个来源 · ${row.platforms}",
+                                color = CarLxColors.sub,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = row.enabled,
+                            onCheckedChange = { state.toggleScriptEnabled(row.bare) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = CarLxColors.onAccent,
+                                checkedTrackColor = CarLxColors.accent,
+                                uncheckedThumbColor = CarLxColors.sub,
+                                uncheckedTrackColor = CarLxColors.track,
+                            ),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onClose) { Text("完成", color = CarLxColors.accent, fontWeight = FontWeight.Bold) }
+        },
+    )
+}
+
+/** 设置页「李杰秋专属」黄铜铭牌（F12，与 2.0.4/3.0.0 版本同一铭文） */
+@Composable
+private fun NameplateCard() {
+    val brass = Brush.horizontalGradient(
+        listOf(Color(0xFF8C6A2E), Color(0xFFE3C179), Color(0xFFB08A44), Color(0xFF7A5A24))
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(brass)
+            .border(2.dp, Color(0xFFF4E0A4), RoundedCornerShape(16.dp))
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("✦  ◆  ✦", color = Color(0xFF3A2A10), fontSize = 13.sp)
+            Spacer(Modifier.height(2.dp))
+            Text("李杰秋专属", color = Color(0xFF241907), fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
+            Spacer(Modifier.height(2.dp))
+            Text("纯 DIY 定制 · 独一无二 · 仅此一台", color = Color(0xFF3A2A10), fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF5A4318).copy(alpha = 0.55f)))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "NO. LSJQ-2026-1215 · HANDCRAFTED EDITION",
+                color = Color(0xFF2E2109),
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 

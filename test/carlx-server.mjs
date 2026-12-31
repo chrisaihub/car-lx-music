@@ -1,7 +1,7 @@
-// carlx-api 统一后台（V3.0.3）接口回归：
+// carlx-api 统一后台（V3.0.3 同步 + V3.0.4 诊断）接口回归：
 //   起一个真实 server.js 子进程（临时数据目录 + 固定测试令牌），覆盖
 //   /api/sync/v2（条目级 LWW / 增量 rev / 墓碑 / 陈旧写忽略）、/api/songlist、/api/history、
-//   /api/music-url、旧 /api/sync 兼容、重启持久化。
+//   /api/music-url、/api/diag（公开上报 + 令牌读取）、旧 /api/sync 兼容、重启持久化。
 // 运行：node test/carlx-server.mjs
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -179,6 +179,23 @@ try {
     console.log('INFO: 真网取链未命中（不判 FAIL）：' + (mj.error || ''));
   }
 
+  // ---------- 10b. /api/diag 诊断上报（V3.0.4：POST 公开，列表/详情需令牌） ----------
+  const diagPost = await req('POST', '/api/diag', {
+    version: '3.0.4',
+    ua: 'CarLXMusic-Native/3.0.4 (Android; car-lx-music) TEST',
+    loadStat: { total: 56, loaded: 46, registeredScripts: 40, sources: 208, skipped: 10, failed: 1 },
+    report: '== 深度网络诊断（五层）==\n① 应用源站: HTTP 200\n== 结论 ==\n测试报告',
+  }, null);
+  const diagId = diagPost.json && diagPost.json.id;
+  check('/api/diag POST 无需令牌即成功并返回编号', diagPost.status === 200 && diagPost.json.ok === true && /^[\d-]+[0-9a-f]+$/.test(String(diagId || '')), JSON.stringify(diagPost.json));
+  const diagListNoTok = await req('GET', '/api/diag/list', undefined, null);
+  check('/api/diag/list 无令牌 401', diagListNoTok.status === 401);
+  const diagList = await req('GET', '/api/diag/list?limit=5');
+  const dl = (diagList.json && diagList.json.items || []).find((x) => x.id === diagId);
+  check('/api/diag/list 含刚上报记录（版本/来源数/报告头）', diagList.status === 200 && !!dl && dl.version === '3.0.4' && dl.sources === 208 && String(dl.reportHead || '').includes('深度网络诊断'), JSON.stringify(dl || {}).slice(0, 160));
+  const diagGet = await req('GET', `/api/diag/get?id=${encodeURIComponent(String(diagId || ''))}`);
+  check('/api/diag/get 取回完整报告 + loadStat', diagGet.status === 200 && String(diagGet.json.report || '').includes('== 结论 ==') && diagGet.json.loadStat && diagGet.json.loadStat.loaded === 46, JSON.stringify(diagGet.json).slice(0, 160));
+
   // ---------- 11. 重启持久化 ----------
   const revBeforeRestart = (await req('GET', '/api/sync/v2?since=0')).json.rev;
   srv.kill('SIGTERM');
@@ -191,7 +208,7 @@ try {
   const afterHist = await req('GET', '/api/history?limit=5');
   check('重启后历史保留', (afterHist.json.items || []).some((x) => x.key === 'kuwo|228908'));
 
-  console.log(failed === 0 ? '\nPASS: carlx-api v3.0.3 全部接口测试通过' : `\nFAIL: ${failed} 项未通过`);
+  console.log(failed === 0 ? '\nPASS: carlx-api（v3.0.3 同步 + v3.0.4 诊断）全部接口测试通过' : `\nFAIL: ${failed} 项未通过`);
 } catch (e) {
   console.error('carlx-server test error:', e);
   failed += 1;
