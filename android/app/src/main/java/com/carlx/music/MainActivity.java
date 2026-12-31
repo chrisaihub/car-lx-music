@@ -9,6 +9,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -16,6 +19,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import org.json.JSONObject;
 
@@ -50,8 +55,10 @@ import javax.net.ssl.SSLContext;
 public class MainActivity extends Activity {
 
     private static final String LOCAL_URL = "file:///android_asset/index.html";
+    /** v3.0.0：在线版入口——网页更新即时生效，无需重装 APK（从 2.0.x 恢复） */
+    private static final String REMOTE_URL = "https://carmusic.chrishub.top/";
     private static final String PREFS = "carlx_prefs";
-    private static final String APP_VER = "2.0.13";
+    private static final String APP_VER = "3.0.0";
     private static final int REQ_STORAGE = 1;
     private static final int REQ_LOCATION = 2;
     private static final String KEY_PROXY_ON = "proxy_on";
@@ -59,6 +66,12 @@ public class MainActivity extends Activity {
     private static final String KEY_PROXY_PORT = "proxy_port";
 
     private WebView webView;
+    private FrameLayout rootLayout;
+    private TextView loadingText;
+    private TextView offlineBanner;
+    private boolean fellBackToLocal = false;
+    private boolean checkingNet = false;
+    private int loadRetryCount = 0;
     private boolean proxyOn = false;
     private String proxyHost = "";
     private int proxyPort = 7890;
@@ -109,6 +122,32 @@ public class MainActivity extends Activity {
                     return jsonResponse(200, result);
                 }
                 return null;
+            }
+
+            /** 页面加载完成 → 隐藏「正在连接」遮罩，并重新注入令牌（页面重载后 window 是全新的） */
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (loadingText != null) loadingText.setVisibility(View.GONE);
+                if (offlineBanner != null && url != null && url.startsWith("http") && !fellBackToLocal) {
+                    offlineBanner.setVisibility(View.GONE);
+                }
+                injectToken();
+            }
+
+            /** 主页面加载失败 → 先探测真实网络：可达则重试，不可达才切兜底并显式提示离线模式 */
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (Build.VERSION.SDK_INT >= 23 && request.isForMainFrame() && !fellBackToLocal) {
+                    handleMainFrameError();
+                }
+            }
+
+            /** Android 5.x（API 21/22）走旧回调 */
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                if (Build.VERSION.SDK_INT < 23 && !fellBackToLocal) {
+                    handleMainFrameError();
+                }
             }
         });
 
@@ -272,10 +311,42 @@ public class MainActivity extends Activity {
                     }
                 }).start();
             }
+            /** v3.0.0：同步令牌（页面重载后异步注入可能来不及，前端可直接同步取） */
+            @JavascriptInterface
+            public String getToken() {
+                String t = carlxToken();
+                return t == null ? "" : t;
+            }
         }, "NativeBridge");
 
-        webView.loadUrl(LOCAL_URL);
-        setContentView(webView);
+        // v3.0.0：在线优先加载线上最新版（网页更新即时生效，无需重装 APK）。
+        // 加载失败 → onReceivedError → handleMainFrameError() 探活：可达重试，不通才切内置兜底并提示离线模式。
+        rootLayout = new FrameLayout(this);
+        rootLayout.addView(webView);
+
+        loadingText = new TextView(this);
+        loadingText.setText("🎵\n车载音乐 · 正在连接…\n\n（网络较慢时请稍等几秒）");
+        loadingText.setTextColor(0xFF93A0B4);
+        loadingText.setTextSize(17);
+        loadingText.setLineSpacing(6, 1);
+        loadingText.setGravity(Gravity.CENTER);
+        loadingText.setBackgroundColor(0xFF0A0D14);
+        rootLayout.addView(loadingText, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        offlineBanner = new TextView(this);
+        offlineBanner.setText("离线模式 · 当前为内置旧版，联网后重启应用即恢复最新版");
+        offlineBanner.setTextColor(0xFFFFE08A);
+        offlineBanner.setTextSize(14);
+        offlineBanner.setGravity(Gravity.CENTER);
+        offlineBanner.setBackgroundColor(0xE6402A00);
+        offlineBanner.setPadding(16, 10, 16, 10);
+        offlineBanner.setVisibility(View.GONE);
+        rootLayout.addView(offlineBanner, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+
+        setContentView(rootLayout);
+        webView.loadUrl(REMOTE_URL);
 
         // v2.0.12 安全修复：同步令牌由壳层注入（不再硬编码进公开仓库的 app.js）。
         // 令牌值编译期由 build-apk.sh 从 android/signing/carlx-token.txt 读入（见 -D CARLX_TOKEN）。
@@ -308,6 +379,60 @@ public class MainActivity extends Activity {
             is.close();
             return bos.toString("UTF-8").trim();
         } catch (Throwable t) { return ""; }
+    }
+
+    /** v3.0.0：每次页面加载完成后重新注入令牌（页面重载后 window 是全新的，onCreate 那次注入会丢） */
+    private void injectToken() {
+        try {
+            final String token = carlxToken();
+            if (token == null || token.length() == 0) return;
+            final String js = "window.CARLX_TOKEN=" + JSONObject.quote(token) + ";";
+            webView.post(new Runnable() {
+                @Override public void run() {
+                    try { webView.evaluateJavascript(js, null); } catch (Throwable ignore) {}
+                }
+            });
+        } catch (Throwable ignore) {}
+    }
+
+    /**
+     * v3.0.0：主页面加载失败 → 先用原生 HTTP 探活：站点可达（只是 WebView 慢/偶发失败）→ 重试最多 2 次；
+     * 站点不可达 或 重试用尽 → 切到内置兜底页，并顶部挂「离线模式」横幅（不再静默退回旧版让人误以为功能没了）。
+     */
+    private void handleMainFrameError() {
+        if (checkingNet || fellBackToLocal) return;
+        checkingNet = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String r = doHttpRequest("GET", REMOTE_URL, "{}", "", "8000");
+                boolean netOk = false;
+                try { netOk = new JSONObject(r).optInt("statusCode", 0) > 0; } catch (Exception ignore) {}
+                final boolean ok = netOk;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        checkingNet = false;
+                        if (ok && loadRetryCount < 2) {
+                            loadRetryCount++;
+                            toast("网络较慢，正在重试连接（第 " + loadRetryCount + " 次）…");
+                            webView.loadUrl(REMOTE_URL);
+                            return;
+                        }
+                        fellBackToLocal = true;
+                        if (loadingText != null) loadingText.setVisibility(View.GONE);
+                        if (offlineBanner != null) {
+                            offlineBanner.setText(ok
+                                    ? "加载失败 · 当前为内置旧版，联网后重启应用即恢复最新版"
+                                    : "离线模式 · 当前为内置旧版，联网后重启应用即恢复最新版");
+                            offlineBanner.setVisibility(View.VISIBLE);
+                        }
+                        toast(ok
+                                ? "线上版加载较慢，已切到内置版本；联网后重启恢复最新版"
+                                : "当前无网络，已进入离线模式；联网后重启应用恢复在线");
+                        webView.loadUrl(LOCAL_URL);
+                    }
+                });
+            }
+        }).start();
     }
 
     /**

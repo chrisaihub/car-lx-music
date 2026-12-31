@@ -16,14 +16,24 @@ const LS_LYRIC_CACHE = 'car_lx_lyric_cache';         // v2.0：歌词缓存（�
 const LS_UPDATE = 'car_lx_update';                   // v2.0：更新检查记录
 
 // ---------- 版本与在线更新（APK 无需重新打包，车机自己下载安装） ----------
-const APP_VERSION = '2.0.13';
-const APP_UA = 'CarLXMusic/2.0.13';
+const APP_VERSION = '3.0.0';
+const APP_UA = 'CarLXMusic/3.0.0';
 // 自建服务（树莓派 + Cloudflare Tunnel）：诊断上报 / 多端同步 / 版本清单 / APK 下载
 const CARLX_API = 'https://carlx.chrishub.top';
 // v2.0.12 安全修复：令牌不再硬编码进公开仓库（此前自 v2.0.5 起明文暴露）。
 // APK 由壳层在页面加载前通过 evaluateJavascript 注入 window.CARLX_TOKEN；
 // Web 版走同源部署，无需令牌（令牌校验只对同步读取侧生效，服务端未配置 TOKEN 时放行）。
-const CARLX_TOKEN = (typeof window !== 'undefined' && window.CARLX_TOKEN) || '';
+const CARLX_TOKEN = (function () {
+  try {
+    if (typeof window === 'undefined') return '';
+    if (window.CARLX_TOKEN) return window.CARLX_TOKEN;
+    // v3.0.0：在线壳每次页面加载完成后才注入，可能晚于本脚本执行；原生桥可直接同步取
+    if (window.NativeBridge && typeof window.NativeBridge.getToken === 'function') {
+      return window.NativeBridge.getToken() || '';
+    }
+  } catch (e) {}
+  return '';
+})();
 // 更新清单：Web 版与 index.html 同目录（public/app-update.json）
 const UPDATE_MANIFEST = 'app-update.json';
 // APK（file:// 环境）无法读取同级清单，走自建服务拉取远端清单
@@ -32,11 +42,23 @@ const UPDATE_MANIFEST_REMOTE = CARLX_API + '/app-update.json';
 const UPDATE_MANIFEST_SOURCES = [CARLX_API + '/app-update.json', 'https://raw.githubusercontent.com/chrisaihub/car-lx-music/main/public/app-update.json'];
 // 兜底：清单拉不到时使用内置信息（仅用于展示与手动更新入口，不参与“发现新版”判断）
 const UPDATE_FALLBACK = {
-  version: '2.0.9',
-  versionCode: 209,
+  version: '3.0.0',
+  versionCode: 300,
   apkUrl: CARLX_API + '/CarLXMusic-android.apk',
-  changelog: 'v2.0.9：修复「2.0.0 能听、升级后一直搜不到/播不了」的历史遗留 —— 2.0.4/2.0.5 的测速自动关源把大批音源关闭并写进本地设置，2.0.6 只停用了自动关源却从不恢复。本版升级时一次性把音源开关恢复为全部启用，并把「已启用脚本/来源数」纳入诊断，一眼看出是不是被关了。',
+  changelog: 'v3.0.0：整合恢复 2.0.x 丢失功能（智能测速排序、跨源回退取链、音质自动降级、接口失效源默认关闭、播放诊断、深度诊断）+ APK 在线加载与离线模式提示。',
 };
+
+// v3.0.0（从 2.0.x 恢复）：取链后端已确认失效的公益聚合源，默认关闭避免点播必失败；
+// 用户仍可在「设置 → 音源」里手动重新启用；跨源回退会自动兜底。
+const KNOWN_BAD_SOURCES = [
+  '非常刀 v5',
+  '西瓜聚合',
+  '全豆要-聚合音源-V4.1（酷狗挂了）',
+  '裤佬SVIP音源(二改整合版) v3.0.0',
+  '裤佬SVIP音源(二改整合版) v3.1.0',
+  '杰翔聚合音源V2.3.0',
+  '杰翔聚合音源V2.3.0（QQ用不了）',
+];
 
 // v2.0.7 音频路由：直链（CDN 可达时最快）↔ 自有域名音频反代（CDN 不可达时兜底）
 const LS_AUDIO_ROUTE = 'car_lx_audio_route';
@@ -314,6 +336,7 @@ async function boot() {
     }
     ensureNewScriptsEnabled();
     reportSourceEnableStat();
+    loadSmartRank();
     renderSourceSettings();
     renderPlaylists();
     restoreQueue();
@@ -781,7 +804,16 @@ function saveData() {
 }
 
 function isScriptEnabled(scriptId) {
-  return state.enabledScriptIds ? state.enabledScriptIds.has(scriptId) : true;
+  if (state.enabledScriptIds) return state.enabledScriptIds.has(scriptId);
+  // v3.0.0（恢复 KNOWN_BAD_SOURCES）：未显式配置时，取链接口已失效的源默认关闭
+  try {
+    const sc = LX.getScripts().find((x) => x.id === scriptId);
+    if (sc) {
+      const bare = String(sc.name || '').replace(/\.js$/i, '').trim();
+      if (KNOWN_BAD_SOURCES.indexOf(bare) >= 0) return false;
+    }
+  } catch (e) { /* 忽略：查询失败按默认启用 */ }
+  return true;
 }
 
 // v2.0.6：新版本随包新增的音源脚本默认启用。
@@ -896,30 +928,45 @@ function playErrorText(stage, detail) {
 }
 
 // 取链阶段：把各种失败翻译成人能看懂的一句话
+// v3.0.0（恢复 2.0.x 的 tryResolveMusicUrl）：单源取链带「音质自动降级」——
+// 选定音质取不到就依次退到 320k → 128k，只要拿到 http(s) 地址即可播。
 async function fetchDirectUrl(song, src) {
   const t0 = Date.now();
-  let url;
-  try {
-    url = await LX.invokeRequest(src.scriptId, src.platform, 'musicUrl', {
-      musicInfo: cleanSong(song),
-      type: state.quality,
-    });
-  } catch (e) {
-    const msg = (e && e.message) || String(e);
-    const ms = Date.now() - t0;
-    if (/超时|timeout/i.test(msg)) {
-      throw { stage: '取链超时', detail: (src.name || '音源') + ' ' + Math.round(ms / 1000) + 's 未响应' };
+  const order = [];
+  if (state.quality) order.push(state.quality);
+  ['320k', '128k'].forEach((q) => { if (order.indexOf(q) < 0) order.push(q); });
+  let lastErr = null;
+  for (let qi = 0; qi < order.length; qi++) {
+    const q = order[qi];
+    let url;
+    try {
+      url = await LX.invokeRequest(src.scriptId, src.platform, 'musicUrl', {
+        musicInfo: cleanSong(song),
+        type: q,
+      });
+    } catch (e) {
+      const msg = (e && e.message) || String(e);
+      const ms = Date.now() - t0;
+      if (/未注册|no handler|handler/i.test(msg)) {
+        throw { stage: '音源无取链能力', detail: (src.name || '音源') + ' 未注册 musicUrl（脚本可能加载失败）' };
+      }
+      lastErr = /超时|timeout/i.test(msg)
+        ? { stage: '取链超时', detail: (src.name || '音源') + ' ' + Math.round(ms / 1000) + 's 未响应' }
+        : { stage: '取链报错', detail: (src.name || '音源') + '：' + msg };
+      continue; // 换下一档音质再试
     }
-    if (/未注册|no handler|handler/i.test(msg)) {
-      throw { stage: '音源无取链能力', detail: (src.name || '音源') + ' 未注册 musicUrl（脚本可能加载失败）' };
+    if (url && typeof url === 'string' && /^https?:/i.test(url)) {
+      if (q !== state.quality) toast('「' + state.quality + '」音质不可用，已自动降级为 ' + q + ' 播放');
+      return {
+        // http → https 升级：https 页面下避免混合内容拦截（老车机常见播放失败原因）
+        url: url.replace(/^http:\/\//i, 'https://'),
+        ms: Date.now() - t0,
+        label: '直链·' + (src.name || '音源') + (q !== state.quality ? '·' + q : ''),
+      };
     }
-    throw { stage: '取链报错', detail: (src.name || '音源') + '：' + msg };
+    lastErr = { stage: '链接无效', detail: (src.name || '音源') + ' 返回的不是 http(s) 地址（' + String(url).slice(0, 40) + '）' };
   }
-  const ms = Date.now() - t0;
-  if (!url || typeof url !== 'string' || !/^https?:/i.test(url)) {
-    throw { stage: '链接无效', detail: (src.name || '音源') + ' 返回的不是 http(s) 地址（' + String(url).slice(0, 40) + '）' };
-  }
-  return { url: url, ms: ms, label: '直链·' + (src.name || '音源') };
+  throw lastErr || { stage: '取链失败', detail: (src.name || '音源') + ' 未返回可用地址' };
 }
 
 /**
@@ -969,7 +1016,56 @@ async function buildPlayCandidates(song) {
   // 反代兜底（非自建源，或自建源在 proxy 模式下）
   if (proxyCand && proxyAllowed && cands.every((c) => c.kind !== 'proxy')) cands.push(proxyCand);
 
+  // v3.0.0（恢复 2.0.x 的跨源回退）：本源既取不到直链、又没有反代可用时，
+  // 自动去其他音源搜同一首歌再取链——公益接口经常整源失效，单靠本源必然点播失败。
+  if (cands.length === 0) {
+    const fb = await crossSourceResolve(song);
+    if (fb && fb.candidate) {
+      cands.push(fb.candidate);
+      notes.push(playErrorText('已跨源回退', '本源失败，改用「' + (fb.song && fb.song.__sourceName || '其他音源') + '」'));
+    }
+  }
+
   return { cands: cands, notes: notes, platform: platform, id: id, self: self, src: src, mode: mode };
+}
+
+// v3.0.0（恢复 2.0.x）：跨源回退——换其他音源搜同一首歌，再按音质阶梯取链
+async function crossSourceResolve(song) {
+  const name = (song && song.name) || '';
+  if (!name) return null;
+  const singer = String((song.singer || song.artist || '')).split('/')[0].trim();
+  const kw = (name + ' ' + singer).trim();
+  const pool = smartPool().filter((s) => s.key !== song.__sourceKey);
+  if (!pool.length) return null;
+  // 优先用测速最快、且不是自建源的源（自建源已经先试过了）
+  const ranked = pool.slice().sort((a, b) => {
+    const ma = (smartRank.stats[a.key] && smartRank.stats[a.key].ms) || 9e9;
+    const mb = (smartRank.stats[b.key] && smartRank.stats[b.key].ms) || 9e9;
+    return ma - mb;
+  });
+  for (const s of ranked.slice(0, 6)) {
+    try {
+      const raw = await Promise.race([
+        LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
+          keyword: kw, text: kw, key: kw, search: kw, page: 1, limit: 5, type: 'music',
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('超时')), 8000)),
+      ]);
+      const list = normalizeSearchList(raw);
+      if (!list || !list.length) continue;
+      const item = list.find((x) => (x.name || '').indexOf(name) >= 0
+        && (singer ? (x.singer || '').indexOf(singer) >= 0 : true)) || list[0];
+      const probe = Object.assign({}, item, {
+        __sourceKey: s.key, __scriptId: s.scriptId, __sourceName: s.name,
+      });
+      const r = await fetchDirectUrl(probe, s);
+      if (r && r.url) {
+        diagLog('PLAY', '跨源回退成功：' + s.name + ' → ' + (item.name || name));
+        return { candidate: { url: r.url, label: '跨源·' + (s.name || '音源'), kind: 'cross' }, song: probe };
+      }
+    } catch (e) { /* 换下一个音源 */ }
+  }
+  return null;
 }
 
 // 真实试播：等 loadedmetadata 才算成功，error 事件按 MEDIA_ERR_* 细分
@@ -1084,6 +1180,73 @@ const SEARCH_TOTAL_TIMEOUT = 25000; // 整体兜底超时
 const SEARCH_POOL = 16;             // 并发音源数
 let searchSeq = 0;                  // 搜索序号：新搜索发起后丢弃旧结果
 
+// =====================================================================
+// v3.0.0 智能音源优选（恢复自 2.0.x 丢失的 smartRank）
+// 后台测速排序 → 搜索「先快后全」：第一波只打最快的 N 个源，
+// 第一波无结果再自动扩展其余全部音源，全程静默无需人工操作。
+// =====================================================================
+const LS_SRC_RANK = 'car_lx_src_rank';
+const SMART_TOP_N = 3;
+const smartRank = { ts: 0, stats: {}, active: [] };
+
+function loadSmartRank() {
+  const s = loadJSON(LS_SRC_RANK, {});
+  if (s && typeof s.ts === 'number') {
+    smartRank.ts = s.ts;
+    smartRank.stats = s.stats || {};
+    smartRank.active = Array.isArray(s.active) ? s.active : [];
+  }
+}
+function saveSmartRank() {
+  saveJSON(LS_SRC_RANK, { ts: smartRank.ts, stats: smartRank.stats, active: smartRank.active });
+}
+function smartPool() { return enabledSources().filter((s) => searchActionOf(s)); }
+
+// 第一波音源：自建源 + 测速最快的前 N 个（尚无测速数据时=全部，与旧行为一致）
+function smartActiveSources() {
+  const pool = smartPool();
+  const self = pool.filter(isSelfSource);
+  if (!smartRank.active.length) return pool.slice();
+  const act = pool.filter((s) => smartRank.active.indexOf(s.key) >= 0);
+  const merged = self.concat(act.filter((s) => !isSelfSource(s)));
+  return merged.length ? merged : pool.slice();
+}
+
+// 第二波音源：第一波无结果时再拉起的其余源
+function smartRestSources() {
+  if (!smartRank.active.length) return [];
+  const active = smartActiveSources();
+  return smartPool().filter((s) => active.indexOf(s) < 0);
+}
+
+// 由测速结果（testSourceSpeed 的 items，按 scriptId 索引）更新优选榜
+function smartRankApplySpeed(items) {
+  try {
+    if (!items) return;
+    const pool = smartPool();
+    if (!pool.length) return;
+    const stats = Object.assign({}, smartRank.stats);
+    const ranked = [];
+    pool.forEach((s) => {
+      const it = items[String(s.scriptId)];
+      if (it && it.ok) {
+        stats[s.key] = { ms: it.ms, count: 1, failed: false };
+        ranked.push(s);
+      } else if (stats[s.key] && !(it && it.ok)) {
+        stats[s.key] = { ms: 9e9, count: 0, failed: true };
+      }
+    });
+    ranked.sort((a, b) => stats[a.key].ms - stats[b.key].ms);
+    if (!ranked.length) return;
+    smartRank.ts = Date.now();
+    smartRank.stats = stats;
+    smartRank.active = ranked.slice(0, SMART_TOP_N).map((s) => s.key);
+    saveSmartRank();
+    diagLog('SRC', '智能排序已更新：优选 ' + smartRank.active.length + ' 个最快源（最快 '
+      + stats[ranked[0].key].ms + 'ms）');
+  } catch (e) { /* 排序失败不影响搜索 */ }
+}
+
 // 自建源判定：走自有后端（carlx.chrishub.top/api/lx），只要有它就能搜到歌
 function isSelfSource(src) {
   return /chrishub|自建源/i.test(String((src && src.scriptName) || '') + '|' + String((src && src.name) || ''));
@@ -1104,9 +1267,6 @@ async function doSearch() {
     container.innerHTML = '<div class="loading">没有启用支持搜索的音源，请到「设置」开启</div>';
     return;
   }
-
-  // 自建源排最前，先起跑先回结果
-  const ordered = srcs.slice().sort((a, b) => (isSelfSource(b) ? 1 : 0) - (isSelfSource(a) ? 1 : 0));
 
   const token = ++searchSeq;
   const errors = [];
@@ -1161,27 +1321,43 @@ async function doSearch() {
     }
   }
 
-  // 工作池：最多 SEARCH_POOL 个音源同时在跑
-  let cursor = 0;
-  const pool = [];
-  const workerCount = Math.min(SEARCH_POOL, ordered.length);
-  for (let i = 0; i < workerCount; i++) {
-    pool.push((async () => {
-      while (!closed && token === searchSeq) {
-        const idx = cursor++;
-        if (idx >= ordered.length) return;
-        await runOne(ordered[idx]);
-      }
-    })());
+  // 工作池：最多 SEARCH_POOL 个音源同时在跑，跑完这一批即返回
+  async function runWave(list) {
+    let cursor = 0;
+    const workers = [];
+    const workerCount = Math.min(SEARCH_POOL, list.length);
+    for (let i = 0; i < workerCount; i++) {
+      workers.push((async () => {
+        while (!closed && token === searchSeq) {
+          const idx = cursor++;
+          if (idx >= list.length) return;
+          await runOne(list[idx]);
+        }
+      })());
+    }
+    await Promise.all(workers);
   }
 
   let timedOut = false;
-  await Promise.race([
-    Promise.all(pool),
+  const deadline = Date.now() + SEARCH_TOTAL_TIMEOUT;
+  const withDeadline = (p) => Promise.race([
+    p,
     new Promise((resolve) => {
-      setTimeout(() => { timedOut = true; resolve(); }, SEARCH_TOTAL_TIMEOUT);
+      setTimeout(() => { timedOut = true; resolve(); }, Math.max(1000, deadline - Date.now()));
     }),
   ]);
+
+  // v3.0.0 两波搜索（恢复智能排序）：
+  // 第一波 = 自建源 + 测速最快的前 N 个；有结果即止，避免一上来并发打几十个源。
+  // 第二波 = 第一波 0 结果时，自动扩展其余全部音源。
+  const wave1 = smartActiveSources();
+  const wave2 = smartRestSources();
+  await withDeadline(runWave(wave1));
+  if (collected.length === 0 && wave2.length > 0 && token === searchSeq && !timedOut) {
+    diagLog('SRC', '第一波（' + wave1.length + ' 个优选源）0 结果，自动扩展第二波 ' + wave2.length + ' 个源');
+    container.innerHTML = '<div class="loading">优选音源无结果，正在扩展搜索全部音源…</div>';
+    await withDeadline(runWave(wave2));
+  }
   const stale = token !== searchSeq; // 期间用户已发起新搜索，本次结果作废
   closed = true;
   if (stale) return;
@@ -1346,6 +1522,33 @@ async function loadAndPlay(song) {
       try { audio.pause(); } catch (e2) {}
       try { audio.removeAttribute('src'); audio.load(); } catch (e3) {}
     }
+  }
+
+  // v3.0.0（恢复 2.0.x 的跨源回退）：候选全部失败 → 换其他音源搜同一首歌再取链试播一次
+  if (!plan.cands.some((c) => c.kind === 'cross')) {
+    try {
+      const fb = await crossSourceResolve(song);
+      if (fb && fb.candidate) {
+        try {
+          const r = await loadAudioUrl(fb.candidate.url, 10000);
+          playTrace.ok = true;
+          playTrace.url = fb.candidate.url;
+          playTrace.route = 'cross';
+          playTrace.attempts.push({ label: fb.candidate.label, ok: true, ms: r.ms });
+          diagLog('PLAY', '跨源回退播放成功【' + fb.candidate.label + '】' + r.ms + 'ms');
+          toast('原音源失败，已自动切换「' + ((fb.song && fb.song.__sourceName) || '其他音源') + '」播放');
+          state.pendingSeek = 0;
+          audio.currentTime = 0;
+          try { await audio.play(); } catch (pe) { $('#btn-play').textContent = '▶'; }
+          loadArt(song);
+          loadLyric(song);
+          return;
+        } catch (e2) {
+          tried.push(playErrorText('跨源回退', ((e2 && e2.stage) || '失败') + ' ' + ((e2 && e2.detail) || '')));
+          diagLog('PLAY', '跨源回退试播失败：' + ((e2 && e2.detail) || ''));
+        }
+      }
+    } catch (e) { /* 忽略 */ }
   }
 
   // 全部候选失败：给出分阶段结论 + 已尝试清单 + 可操作建议
@@ -2269,6 +2472,187 @@ async function netDiag() {
   await diagUpload(true);
 }
 
+// =====================================================================
+// v3.0.0：深度诊断（恢复 2.0.x 的 deepNetDiag）——全部已启用音源并行实测，不抽样
+// =====================================================================
+async function deepNetDiag() {
+  const el = $('#net-diag-result');
+  if (!el) return;
+  const lines = [];
+  const t0 = Date.now();
+  const add = (s) => { lines.push(s); el.textContent = lines.join('\n'); };
+  const short = (e) => {
+    const m = (e && e.message) ? e.message : String(e || '');
+    return m.length > 90 ? m.slice(0, 90) + '…' : m;
+  };
+  const isApk = !!(window.NativeBridge && window.NativeBridge.httpRequest);
+
+  add('== 深度网络诊断 ==');
+  add(new Date().toLocaleString());
+  add('环境: ' + (isApk ? 'APK 原生通道' : '浏览器通道'));
+  add('UA: ' + navigator.userAgent.slice(0, 100));
+  add('');
+
+  // ① 页面源站
+  let t = Date.now();
+  try {
+    const r = await fetch('/?_diag=' + t, { cache: 'no-store' });
+    add('① 页面源站: HTTP ' + r.status + ' (' + (Date.now() - t) + 'ms)');
+  } catch (e) { add('① 页面源站: ❌ ' + short(e)); }
+
+  // ② 音频中继通道（本应用走自建服务的反代）
+  t = Date.now();
+  try {
+    const d = await httpJson('GET', CARLX_API + '/api/health', {}, '', 8000);
+    add('② 自建服务: HTTP ' + (d ? d.statusCode : 0) + ' (' + (Date.now() - t) + 'ms)');
+  } catch (e) { add('② 自建服务: ❌ ' + short(e)); }
+
+  // ③ 国内目标
+  t = Date.now();
+  try {
+    const d = await httpJson('GET', 'https://www.baidu.com', { 'User-Agent': 'Mozilla/5.0' }, '', 10000);
+    add('③ 国内通道(百度): HTTP ' + d.statusCode + ' (' + (Date.now() - t) + 'ms)');
+  } catch (e) { add('③ 国内通道(百度): ❌ ' + short(e)); }
+
+  // ④ 海外目标
+  t = Date.now();
+  try {
+    const d = await httpJson('GET', 'https://api.github.com', {}, '', 10000);
+    add('④ 海外通道(GitHub): HTTP ' + (d ? d.statusCode : 0) + ' (' + (Date.now() - t) + 'ms)');
+  } catch (e) { add('④ 海外通道(GitHub): ❌ ' + short(e)); }
+
+  // ⑤ 全部已启用可搜索音源并行实测（不抽样）
+  let srcs = [];
+  try { srcs = enabledSources().filter((s) => searchActionOf(s)); } catch (e) {}
+  add('⑤ 全源搜索实测（关键词「周杰伦」，' + srcs.length + ' 个音源并行）:');
+  if (!srcs.length) {
+    add('   ⚠ 无已启用的可搜索音源（音源未加载完或全部关闭）');
+  } else {
+    let ok5 = 0, zero5 = 0, fail5 = 0;
+    await Promise.all(srcs.map(async (s) => {
+      const st = Date.now();
+      try {
+        const raw = await Promise.race([
+          LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
+            keyword: '周杰伦', text: '周杰伦', key: '周杰伦', search: '周杰伦', page: 1, limit: 10, type: 'music',
+          }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('超时')), 12000)),
+        ]);
+        const n = normalizeSearchList(raw).length;
+        if (n > 0) { ok5++; add('   · ' + s.name + ': ✅ ' + n + ' 首 (' + (Date.now() - st) + 'ms)'); }
+        else { zero5++; add('   · ' + s.name + ': ⚠ 0 首 (' + (Date.now() - st) + 'ms)'); }
+      } catch (e) {
+        fail5++;
+        add('   · ' + s.name + ': ❌ ' + short(e) + ' (' + (Date.now() - st) + 'ms)');
+      }
+    }));
+    add('   汇总: ' + ok5 + ' 个可用 · ' + zero5 + ' 个无结果 · ' + fail5 + ' 个失败');
+  }
+
+  // ⑥ 音源加载统计
+  try {
+    const nSrc = LX.getSourceList ? LX.getSourceList().length : 0;
+    const nBundle = (window.CAR_LX_SOURCES && window.CAR_LX_SOURCES.length) || 0;
+    add('⑥ 音源加载: 内嵌脚本包 ' + nBundle + ' 个 · 成功注册来源 ' + nSrc + ' 个');
+  } catch (e) { add('⑥ 音源加载: 统计失败 ' + short(e)); }
+
+  add('');
+  add('== 完成，总耗时 ' + ((Date.now() - t0) / 1000).toFixed(1) + 's ==');
+  add('复制此报告可发给开发者，也可点「导出报告」保存 txt');
+}
+
+// =====================================================================
+// v3.0.0：播放诊断（恢复 2.0.x 的 playDiag）
+// 真实取一首歌 → 解析播放地址 → 直连 / 反代两路分别用 Audio 实测
+// =====================================================================
+async function playDiag() {
+  const el = $('#net-diag-result');
+  if (!el) return;
+  const lines = [];
+  const t0 = Date.now();
+  const add = (s) => { lines.push(s); el.textContent = lines.join('\n'); };
+  const short = (e) => {
+    const m = (e && e.message) ? e.message : String(e || '');
+    return m.length > 90 ? m.slice(0, 90) + '…' : m;
+  };
+  add('== 播放诊断 ==');
+  add(new Date().toLocaleString());
+
+  // ① 找一个真实样本（最多试 5 个音源）
+  let song = null;
+  const pool = smartActiveSources();
+  if (!pool.length) { add('① ❌ 无启用的可搜索音源'); return; }
+  for (let i = 0; i < Math.min(pool.length, 5) && !song; i++) {
+    const s = pool[i];
+    try {
+      const raw = await Promise.race([
+        LX.invokeRequest(s.scriptId, s.platform, searchActionOf(s), {
+          keyword: '周杰伦', text: '周杰伦', key: '周杰伦', search: '周杰伦', page: 1, limit: 5, type: 'music',
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('超时')), 8000)),
+      ]);
+      const list = normalizeSearchList(raw);
+      if (list.length > 0) {
+        song = list[0];
+        song.__sourceKey = s.key; song.__scriptId = s.scriptId; song.__sourceName = s.name;
+      }
+    } catch (e) { /* 换下一个音源 */ }
+  }
+  if (!song) { add('① ❌ 前 5 个音源均无搜索结果，无法生成测试样本'); add('== 播放诊断中止 =='); return; }
+  add('① 样本: 《' + (song.name || '?') + '》' + (song.singer || '') + ' · 音源: ' + (song.__sourceName || ''));
+
+  // ② 取播放地址（含音质降级 / 跨源回退）
+  let url = null;
+  try {
+    url = await resolveUrl(song);
+    add('② 取链: ✅ ' + url.slice(0, 80) + (url.length > 80 ? '…' : ''));
+  } catch (e) {
+    add('② 取链: ❌ ' + short(e));
+    add('== 播放诊断中止 ==');
+    return;
+  }
+
+  // 用真实 audio 元素实测直连与反代
+  const testAudio = (u, label) => new Promise((resolve) => {
+    const a = new Audio();
+    a.preload = 'auto';
+    let done = false;
+    const finish = (ok, info) => {
+      if (done) return; done = true;
+      clearTimeout(timer);
+      try { a.pause(); a.src = ''; } catch (x) {}
+      resolve(label + ': ' + (ok ? '✅ ' + (info || '可加载、可解码') : '❌ ' + (info || '失败')));
+    };
+    const timer = setTimeout(() => finish(false, '8 秒超时（网络慢或被拦截）'), 8000);
+    a.oncanplay = () => finish(true);
+    a.onplaying = () => finish(true);
+    a.onerror = () => {
+      const c = a.error ? a.error.code : 0;
+      const map = { 1: '加载被中止', 2: '网络错误（CDN拒绝/云加速拦截/断流）', 3: '解码失败（格式不支持）', 4: '音频格式不支持' };
+      finish(false, 'MediaError ' + c + ' · ' + (map[c] || '未知错误'));
+    };
+    a.src = u;
+    try { a.load(); a.volume = 0; a.play().catch(() => {}); } catch (e) { finish(false, short(e)); }
+  });
+
+  add(await testAudio(url, '③ 直连音频 CDN'));
+
+  // ④ 反代地址（有 id 才测）
+  const id = songIdOf(song);
+  const platform = songPlatformOf(song);
+  if (id) {
+    add(await testAudio(proxyAudioUrl(id, platform, song), '④ 自有服务反代'));
+  } else {
+    add('④ 自有服务反代: 跳过（该样本无平台 ID）');
+  }
+
+  add('');
+  add('说明: ③❌④✅ = 车机直连 CDN 被拦，播放时会自动走 ④；');
+  add('       ③④都❌ = 上游本身无流或网络受限，换一首再试；');
+  add('       ②❌ = 音源取链接口失效，换音源或稍后重试。');
+  add('== 完成，总耗时 ' + ((Date.now() - t0) / 1000).toFixed(1) + 's ==');
+}
+
 // ---------- 同步能力入口开关（仅 APK 可用，公网网页版不含任何凭据表单） ----------
 // 公网网页版在源码与运行期 DOM 中都不出现账号/令牌/密码输入框，
 // 避免被安全引擎判定为「诱骗访问者透露个人信息」的页面。
@@ -2921,6 +3305,7 @@ async function testSourceSpeed(silent) {
   await Promise.all(targets.map(async (t) => { items[t.sc.id] = await measureOneSource(t.src); }));
   speedState = { at: Date.now(), items: items };
   saveJSON(LS_SPEED, speedState);
+  smartRankApplySpeed(items);   // v3.0.0：测速结果同步更新「搜索优选榜」
   speedRunning = false;
   // v2.0.6：测速结果只作参考展示，不再自动关闭音源。
   // 旧逻辑按「最快源×2」的阈值自动关源，车机弱网下会把一批本可用的源关掉；
@@ -3200,6 +3585,10 @@ function bindEvents() {
 
   // 网络自检（v2.0.3：代理已移除）
   $('#btn-net-diag').addEventListener('click', () => { netDiag(); });
+  const btnDeepDiag = $('#btn-deep-diag');
+  if (btnDeepDiag) btnDeepDiag.addEventListener('click', () => { deepNetDiag(); });
+  const btnPlayDiag = $('#btn-play-diag');
+  if (btnPlayDiag) btnPlayDiag.addEventListener('click', () => { playDiag(); });
   const btnDiagCopy = $('#btn-diag-copy');
   if (btnDiagCopy) btnDiagCopy.addEventListener('click', () => { diagCopy(); });
   const btnDiagSave = $('#btn-diag-save');
